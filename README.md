@@ -12,7 +12,7 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. STL inputs use their existing triangles. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
 
-Version 2 of `octoconv.render.cad` accepts a single surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
+Version 3 of `octoconv.render.cad` accepts a single surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
 
 With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. VTK renders the selected view once. The result uses the same camera for the part and the dimension lines. The default remains `iso`.
 
@@ -37,3 +37,7 @@ STEP, IGES and STL previews can include two optional fields in the `octoconv.mea
 - `material_utilization` is `volume / billet_volume`, a fraction from 0 to 1. For example, a 3 cm³ part in a 9 cm³ billet uses one third of the material. The worker omits this field if the volume is unavailable, only some solids are closed, the mesh has findings or the ratio is invalid. Ratios above 1 by at most `1e-9` round down to 1.
 
 Drawings and models without three positive extents omit both fields. Older sidecars remain valid. Deploy the updated measurements reader before the worker because older strict readers reject unknown fields.
+
+### Model render upgrades
+
+The worker protocol remains version 2. Automatic views require model render capability version 3. Deploy the updated core first. Install and approve the exact `schema/manifest-cad-render.json` shipped with the worker image. The binary checks its embedded manifest digest at startup and supplies it to the core in HELLO. Keep the image and manifest together on rollback. Drain pending work, including retries, before changing the approved manifest. A v2 renderer cannot process queued v3 requests.
