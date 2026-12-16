@@ -40,6 +40,7 @@ const (
 	FormatDXF                = "dxf"
 	MaxSkippedKinds          = 64
 	MaxSkipKindLen           = 128
+	stockTolerance           = 1e-9
 )
 
 var ErrInvalid = errors.New("invalid measurements document")
@@ -82,20 +83,57 @@ type Body struct {
 }
 
 type Document struct {
-	Schema           string         `json:"schema"`
-	Format           string         `json:"format"`
-	Unit             string         `json:"unit"`
-	UnitSource       string         `json:"unit_source"`
-	BBox             BBox           `json:"bbox"`
-	Solids           *int           `json:"solids,omitempty"`
-	ClosedSolids     *int           `json:"closed_solids,omitempty"`
-	Volume           *float64       `json:"volume"`
-	VolumeNullReason string         `json:"volume_null_reason,omitempty"`
-	Area             *float64       `json:"area"`
-	AreaNullReason   string         `json:"area_null_reason,omitempty"`
-	MeshFindings     []string       `json:"mesh_findings,omitempty"`
-	Bodies           []Body         `json:"bodies,omitempty"`
-	Skipped          map[string]int `json:"skipped,omitempty"`
+	Schema              string         `json:"schema"`
+	Format              string         `json:"format"`
+	Unit                string         `json:"unit"`
+	UnitSource          string         `json:"unit_source"`
+	BBox                BBox           `json:"bbox"`
+	Solids              *int           `json:"solids,omitempty"`
+	ClosedSolids        *int           `json:"closed_solids,omitempty"`
+	Volume              *float64       `json:"volume"`
+	VolumeNullReason    string         `json:"volume_null_reason,omitempty"`
+	BilletVolume        *float64       `json:"billet_volume,omitempty"`
+	MaterialUtilization *float64       `json:"material_utilization,omitempty"`
+	Area                *float64       `json:"area"`
+	AreaNullReason      string         `json:"area_null_reason,omitempty"`
+	MeshFindings        []string       `json:"mesh_findings,omitempty"`
+	Bodies              []Body         `json:"bodies,omitempty"`
+	Skipped             map[string]int `json:"skipped,omitempty"`
+}
+
+// StockMetrics returns the axis-aligned billet volume in cubic document units
+// and the fraction occupied by the part. Unavailable values are nil.
+func (d Document) StockMetrics() (billetVolume, materialUtilization *float64) {
+	box := d.BBox
+	if len(box.Min) != 3 || len(box.Max) != 3 {
+		return nil, nil
+	}
+	billet := 1.0
+	for i, lo := range box.Min {
+		extent := box.Max[i] - lo
+		if extent <= 0 {
+			return nil, nil
+		}
+		billet *= extent
+	}
+	if !(billet > 0 && billet <= math.MaxFloat64) {
+		return nil, nil
+	}
+	if d.Volume == nil || len(d.MeshFindings) != 0 {
+		return &billet, nil
+	}
+	// STEP and IGES report only the sum over closed solids.
+	partialVolume := d.Solids != nil && d.ClosedSolids != nil && *d.ClosedSolids < *d.Solids
+	if partialVolume {
+		return &billet, nil
+	}
+	ratio := *d.Volume / billet
+	// Allow roundoff on a full billet, but do not hide overlapping solids.
+	if !(ratio > 0 && ratio <= 1+stockTolerance) {
+		return &billet, nil
+	}
+	ratio = min(ratio, 1)
+	return &billet, &ratio
 }
 
 func invalid(field, format string, args ...any) error {
@@ -131,7 +169,7 @@ func Validate(raw []byte) (Document, error) {
 			return Document{}, invalid(k, "empty reason")
 		}
 	}
-	for _, k := range []string{"mesh_findings", "bodies", "skipped"} {
+	for _, k := range []string{"mesh_findings", "bodies", "skipped", "billet_volume", "material_utilization"} {
 		if v, ok := keys[k]; ok && string(v) == "null" {
 			return Document{}, invalid(k, "null")
 		}
@@ -230,6 +268,9 @@ func (d Document) Validate() error {
 	if err := d.validateMeshFindings(); err != nil {
 		return err
 	}
+	if err := d.validateStockMetrics(); err != nil {
+		return err
+	}
 	if err := d.validateBodies(); err != nil {
 		return err
 	}
@@ -237,6 +278,32 @@ func (d Document) Validate() error {
 		return err
 	}
 	return nil
+}
+
+func (d Document) validateStockMetrics() error {
+	if d.BilletVolume == nil && d.MaterialUtilization == nil {
+		return nil
+	}
+	billet, utilization := d.StockMetrics()
+	if d.BilletVolume == nil {
+		return invalid("material_utilization", "requires billet_volume")
+	}
+	if !matchesStock(*d.BilletVolume, billet) {
+		return invalid("billet_volume", "must match the volume of a nondegenerate 3D bbox")
+	}
+	if v := d.MaterialUtilization; v != nil {
+		if *v > 1 || !matchesStock(*v, utilization) {
+			return invalid("material_utilization", "must match the fraction of the billet occupied by the part")
+		}
+	}
+	return nil
+}
+
+func matchesStock(actual float64, expected *float64) bool {
+	if expected == nil || actual <= 0 {
+		return false
+	}
+	return math.Abs(actual-*expected) <= stockTolerance*(*expected)
 }
 
 func (d Document) validateMeshFindings() error {
