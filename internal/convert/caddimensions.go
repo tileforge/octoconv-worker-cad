@@ -394,7 +394,8 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 	tangent := v.mul(1 / length)
 	arrow := max(3.5, size*0.01)
 	label := cadDimensionText(line.Value, face, p.ink)
-	space := length - float64(label.Bounds().Dx())
+	labelWidth := float64(label.Bounds().Dx())
+	space := length - labelWidth
 	strokes := [3]cadStroke{{a, b}}
 	for i, end := range []cadPoint{line.Start, line.End} {
 		strokes[i+1] = cadStroke{end.add(line.Normal.mul(size * 0.007)), end.add(line.Normal.mul(size * (cadDimensionOffset + 0.011)))}
@@ -420,9 +421,19 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 			}
 		}
 	}
-	center := a.add(b).mul(0.5).add(line.Normal.mul(textSize * 0.85))
-	if space < 0 || !p.text(label, center, tangent, space/2) {
-		return // Short axes still appear in the heading.
+	center := a.add(b).mul(0.5)
+	var shifts []float64
+	if space < 0 {
+		// Even the extended line is too short. Try the value just beyond
+		// either arrow tail, aligned with the shaft.
+		outside := length/2 + 2*arrow + 2*p.width + labelWidth/2
+		shifts = []float64{outside, -outside}
+	} else {
+		center = center.add(line.Normal.mul(textSize * 0.85))
+		shifts = []float64{0, space / 4, -space / 4, space / 2, -space / 2}
+	}
+	if !p.text(label, center, tangent, shifts) {
+		return
 	}
 	for _, s := range strokes {
 		p.line(s[0], s[1])
@@ -448,7 +459,7 @@ func cadDimensionText(text string, face font.Face, ink image.Image) *image.RGBA 
 	return img
 }
 
-func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, reach float64) bool {
+func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, shifts []float64) bool {
 	w, h := float64(label.Bounds().Dx()), float64(label.Bounds().Dy())
 	c, s := tangent[0], tangent[1]
 	if c < 0 {
@@ -456,8 +467,8 @@ func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, reac
 	}
 	halfW, halfH := (math.Abs(c)*w+math.Abs(s)*h)/2, (math.Abs(s)*w+math.Abs(c)*h)/2
 	// Slide only along the dimension line so each value stays with its arrows.
-	for _, move := range []float64{0, 0.5, -0.5, 1, -1} {
-		candidate := center.add(tangent.mul(reach * move))
+	for _, shift := range shifts {
+		candidate := center.add(tangent.mul(shift))
 		rect := image.Rect(int(math.Floor(candidate[0]-halfW)), int(math.Floor(candidate[1]-halfH)),
 			int(math.Ceil(candidate[0]+halfW)), int(math.Ceil(candidate[1]+halfH)))
 		padded := rect.Inset(-2)

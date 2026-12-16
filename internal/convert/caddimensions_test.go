@@ -260,6 +260,36 @@ func TestDimensionImageHasVisibleStrokes(t *testing.T) {
 	}
 }
 
+func TestDimensionImageLabelsShortBodyAtThumbnailSize(t *testing.T) {
+	const size = 256
+	mesh := stlBounds{Max: [3]float64{100, 50, 50}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM,
+		Bodies: []measurements.Body{{BBox: measurements.BBox{
+			Min: []float64{49.385, 20, 24.95}, Max: []float64{50.615, 30, 25.05},
+		}}},
+	}
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the 1.23 mm width is visible in the middle of the blank image.
+	// Its arrows span about 17 px and the value needs another 20 px.
+	columns := 0
+	for x := size / 4; x < 3*size/4; x++ {
+		for y := 3 * size / 8; y < 5*size/8; y++ {
+			if _, _, _, a := got.At(x, y).RGBA(); a > 0 {
+				columns++
+				break
+			}
+		}
+	}
+	if columns < 30 {
+		t.Fatalf("short body annotation covers %d columns, want both arrows and value", columns)
+	}
+}
+
 func TestDimensionImageKeepsOverallLabelsClear(t *testing.T) {
 	const size = 512
 	mesh := stlBounds{Max: [3]float64{100, 100, 100}}

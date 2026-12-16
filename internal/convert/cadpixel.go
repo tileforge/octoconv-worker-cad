@@ -335,20 +335,25 @@ func (p *cadProfile) isDiagonal(f *CADPixelFacts, surfacePx int, minLength float
 	return width < cadThinAspectMax*length
 }
 
+// Allow a single missing scanline from antialiasing between visible runs.
+func cadProfileContinuous(counts []int) bool {
+	for i := 1; i < len(counts); i++ {
+		if counts[i] == 0 && counts[i-1] == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // A folded sheet can have a wide bounding box while occupying very few
 // pixels. Require a visible leg along both axes near the box edges.
 func cadProfileLeg(counts []int, span int) bool {
+	if !cadProfileContinuous(counts) {
+		return false
+	}
 	rim := max(1, len(counts)/20)
-	longest, gap := 0, 0
+	longest := 0
 	for i, count := range counts {
-		if count == 0 {
-			gap++
-			if gap > 1 { // Allow a single empty scanline from antialiasing.
-				return false
-			}
-		} else {
-			gap = 0
-		}
 		if i < rim || i >= len(counts)-rim {
 			longest = max(longest, count)
 		}
@@ -368,8 +373,13 @@ func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int,
 	long, short := max(f.BoxW, f.BoxH), min(f.BoxW, f.BoxH)
 	aspect := float64(short) / float64(long)
 	minLength := cadExtentMin * float64(size)
+	major := profile.columnCounts[f.BoxX : f.BoxX+f.BoxW]
+	if f.BoxH > f.BoxW {
+		major = profile.rowCounts[f.BoxY : f.BoxY+f.BoxH]
+	}
+	continuous := cadProfileContinuous(major)
 	diagonal := f.Frac < cadBlobFracMin && aspect >= cadThinAspectMax &&
-		float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long) &&
+		continuous && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long) &&
 		profile.isDiagonal(f, surfacePx, minLength)
 	if float64(long) < minLength && !diagonal {
 		return fmt.Errorf("%w: J2 the long side is %d px of a %d px frame", ErrCADRenderRejected, long, size)
@@ -386,7 +396,7 @@ func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int,
 		f.Mode = "blob"
 	case f.Frac < cadBlobFracMin && aspect >= cadThinAspectMax && profile.isFolded(f):
 		f.Mode = "thin"
-	case diagonal || (aspect < cadThinAspectMax && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long)):
+	case diagonal || (continuous && aspect < cadThinAspectMax && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long)):
 		f.Mode = "thin"
 	default:
 		return fmt.Errorf("%w: J4 neither a blob (frac %.4f, visible surface %.4f) nor a thin part (aspect %.4f, %d visible surface pixels)", ErrCADRenderRejected, f.Frac, surfaceFrac, aspect, surfacePx)

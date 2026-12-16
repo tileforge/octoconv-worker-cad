@@ -166,34 +166,34 @@ def subpixel_profile(poly, right, up, pixel_width):
     points = vtk_to_numpy(poly.GetPoints().GetData())
     screen = np.asarray((right, up)).T
 
-    def cross_axis(projected):
-        axis = np.ptp(projected, axis=0).argmax()
-        chord = projected[projected[:, axis].argmax()] - projected[projected[:, axis].argmin()]
-        length = math.hypot(*chord)
-        return np.array([-chord[1], chord[0]]) / length if length else None
-
-    # Ordinary solids can be ruled out with a few dozen vertices. For a
-    # candidate profile, check its full width in bounded batches.
+    # Rule out ordinary solids with a few dozen vertices.
     sample = points[::max(1, len(points) // 64)] @ screen
-    normal = cross_axis(sample)
-    if normal is not None and np.ptp(sample @ normal) > 2 * pixel_width:
+    axis = np.ptp(sample, axis=0).argmax()
+    chord = sample[sample[:, axis].argmax()] - sample[sample[:, axis].argmin()]
+    if np.ptp(sample @ [-chord[1], chord[0]]) > 2 * pixel_width * math.hypot(*chord):
         return False
-    if normal is None:
-        # The sample can land on repeated coordinates of a disconnected mesh.
-        # Include its anchor while looking for the first visible direction.
-        for start in range(0, len(points), 65536):
-            block = points[start:start + 65536] @ screen
-            normal = cross_axis(np.vstack((sample[:1], block)))
-            if normal is not None:
-                break
-        else:
-            return True
-    direction = screen @ normal
+
+    # A rotated rectangle's X and Y extrema trace opposite diagonals.
+    # Align them and add to recover the long edge. Keep only the four
+    # extrema between blocks so dense tessellation cannot bias the axis.
+    extrema = sample
+    for start in range(0, len(points), 65536):
+        block = np.vstack((extrema, points[start:start + 65536] @ screen))
+        extrema = block[np.r_[block.argmin(axis=0), block.argmax(axis=0)]]
+    spans = np.ptp(extrema, axis=0)
+    # STL coordinates are single precision. Avoid promoting a one-pixel
+    # strip to wireframe because its rotated corners rounded inwards.
+    threshold = pixel_width - np.finfo(points.dtype).eps * spans.max()
+    if spans.min() < threshold:
+        return True
+    dx, dy = extrema[2:] - extrema[:2]
+    edge = dx + math.copysign(1, dx @ dy) * dy
+    direction = screen @ (np.array([-edge[1], edge[0]]) / math.hypot(*edge))
     low, high = math.inf, -math.inf
     for start in range(0, len(points), 65536):
         offsets = points[start:start + 65536] @ direction
         low, high = min(low, offsets.min()), max(high, offsets.max())
-        if high - low >= pixel_width:
+        if high - low >= threshold:
             return False
     return True
 
@@ -356,6 +356,12 @@ def render(fd, args):
         prop.SetDiffuse(0.54)
         prop.SetSpecular(0.06 * (1.0 - roughness))
         prop.SetSpecularPower(24.0)
+        # A vertical shoulder disappears in a face-on view. Parallel projection
+        # gives linear depth, so shade the farther face without drawing a rim.
+        surf.GetShaderProperty().AddFragmentShaderReplacement("//VTK::Light::Impl", True, """
+            //VTK::Light::Impl
+            gl_FragData[0].rgb *= 1.0 - 0.16 * smoothstep(0.2, 0.8, gl_FragCoord.z);
+        """, False)
         light = vtkLight()
         light.SetLightTypeToCameraLight()
         light.SetPosition(-0.42, 0.76, 1.0)
