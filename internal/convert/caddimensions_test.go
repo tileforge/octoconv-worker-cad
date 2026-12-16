@@ -2,11 +2,197 @@ package convert
 
 import (
 	"image"
+	"image/color"
+	"image/draw"
 	"math"
 	"testing"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 )
+
+func TestDimensionImageFillsFrame(t *testing.T) {
+	const size = 1280
+	mesh := stlBounds{Max: [3]float64{80, 380, 116}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+		Unit: measurements.UnitMM, UnitSource: measurements.SourceDeclared,
+	}
+	// A contrasting strip marks the two horizontal extremes of the raw
+	// camera's 88% field. Measure just that strip, excluding labels and lines.
+	src := image.NewRGBA(image.Rect(0, 0, size, size))
+	marker := color.RGBA{R: 255, A: 255}
+	draw.Draw(src, image.Rect(77, 630, 1203, 650), image.NewUniform(marker), image.Point{}, draw.Src)
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: CADViewIso}
+	got, err := cadDimensionImage(src, mesh, doc, o, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	y := 0
+	for y < size && got.At(size/2, y) != marker {
+		y++
+	}
+	if y == size {
+		t.Fatal("model missing")
+	}
+	lo, hi := size, 0
+	for x := range size {
+		if got.At(x, y) == marker {
+			lo, hi = min(lo, x), max(hi, x+1)
+		}
+	}
+	if width := float64(hi-lo) / size; width < 0.78 || width > 0.82 {
+		t.Fatalf("model fills %.1f%% of the frame, want 78–82%%", 100*width)
+	}
+}
+
+func TestDimensionImageKeepsMarginsInEveryView(t *testing.T) {
+	const size = 256
+	for _, spans := range [][3]float64{{500, 60, 1}, {1, 25, 300}, {64, 59, 61}} {
+		mesh := stlBounds{Max: spans}
+		doc := measurements.Document{
+			BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+			Unit: measurements.UnitUnspecified, UnitSource: measurements.SourceNone,
+			Bodies: []measurements.Body{
+				{BBox: measurements.BBox{Min: mesh.Min[:], Max: []float64{spans[0] / 2, spans[1] / 2, spans[2] / 2}}},
+				{BBox: measurements.BBox{Min: []float64{spans[0] / 2, spans[1] / 2, spans[2] / 2}, Max: mesh.Max[:]}},
+			},
+		}
+		for view := range cadViews {
+			for _, bg := range []string{CADBackgroundTr, CADBackgroundOpq} {
+				o := CADOpts{Size: new(size), Background: bg, View: view}
+				want := color.RGBA{}
+				if bg == CADBackgroundOpq {
+					want = color.RGBA{R: 255, G: 255, B: 255, A: 255}
+				}
+				src := image.NewRGBA(image.Rect(0, 0, size, size))
+				got, err := cadDimensionImage(src, mesh, doc, o, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Use a blank source to measure annotations independently of the model.
+				ink := 0
+				for y := range size {
+					for x := range size {
+						if got.At(x, y) == want {
+							continue
+						}
+						if !image.Pt(x, y).In(src.Bounds().Inset(4)) {
+							t.Fatalf("%v %s %s: annotation touches border at %d,%d", spans, view, bg, x, y)
+						}
+						if y > size/5 {
+							ink++
+						}
+					}
+				}
+				if ink < size/2 {
+					t.Fatalf("%v %s %s: missing dimension lines", spans, view, bg)
+				}
+			}
+		}
+	}
+}
+
+func TestDimensionImageWrapsAssumedUnitsAtThumbnailSize(t *testing.T) {
+	const size = 256
+	mesh := stlBounds{Max: [3]float64{543210.45, 65432.12, 0.005}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+		Unit: measurements.UnitMicrometre, UnitSource: measurements.SourceClientAssumed,
+	}
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
+	if title, unit := cadDimensionTitle(doc); title != "Size: 543210.45 × 65432.12 × 0.005" || unit != "micrometre (assumed)" {
+		t.Fatalf("heading lost a hidden or subpixel dimension or unit provenance: %s %s", title, unit)
+	}
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With the nearly flat model centred vertically, only the heading
+	// should appear in the top fifth. Both lines need readable glyphs.
+	var rows []int
+	empty := true
+	for y := range size / 5 {
+		ink := false
+		for x := range size {
+			_, _, _, a := got.At(x, y).RGBA()
+			if a > 0x4000 {
+				ink = true
+			}
+		}
+		if ink {
+			if empty {
+				rows = append(rows, 0)
+			}
+			rows[len(rows)-1]++
+		}
+		empty = !ink
+	}
+	if len(rows) != 2 || rows[0] < 8 || rows[1] < 8 {
+		t.Fatalf("ink heights %v, want readable dimensions and unit provenance on separate lines", rows)
+	}
+}
+
+func TestDimensionImageHasVisibleStrokes(t *testing.T) {
+	const size = 1280
+	mesh := stlBounds{Max: [3]float64{100, 100, 100}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM,
+	}
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sample the bottom dimension line well clear of the centred label.
+	var coverage float64
+	for y := size * 3 / 4; y < size; y++ {
+		r, g, b, a := got.At(size/4, y).RGBA()
+		if a != 0 && max(r, g, b)*255 < a*90 {
+			coverage += float64(a) / 65535
+		}
+	}
+	if coverage < 1.8 {
+		t.Fatalf("dimension line covers %.2f dark pixels at %d px", coverage, size)
+	}
+}
+
+func TestDimensionImageKeepsOverallLabelsClear(t *testing.T) {
+	const size = 512
+	mesh := stlBounds{Max: [3]float64{100, 100, 100}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM,
+	}
+	o := CADOpts{Size: new(size), Background: CADBackgroundOpq, View: "front"}
+	render := func() image.Image {
+		t.Helper()
+		got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	overall := render()
+	// A thin body shares the right edge. Its width fits in the middle of
+	// the view, but a second height label would obscure the overall height.
+	doc.Bodies = []measurements.Body{{BBox: measurements.BBox{
+		Min: []float64{10, 0, 49}, Max: []float64{100, 100, 51},
+	}}}
+	withBody := render()
+	changed := false
+	for y := size / 3; y < 2*size/3; y++ {
+		for x := range size {
+			if overall.At(x, y) != withBody.At(x, y) {
+				if x > size*92/100 {
+					t.Fatalf("body overprinted overall label area at %d,%d", x, y)
+				}
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		t.Fatal("body width missing")
+	}
+}
 
 func nearPoint(t *testing.T, got, want cadPoint) {
 	t.Helper()
@@ -163,4 +349,12 @@ func TestBodyDimensionsKeepFarBoxesOnTheUnitFactor(t *testing.T) {
 	if lines := cadBodyDimensionLines(mesh, doc, "front", image.Rect(0, 0, 400, 400), 1); len(lines) == 0 {
 		t.Fatal("a smaller far box was treated as the overall box")
 	}
+}
+
+func TestBottomViewProjectsOffsetBody(t *testing.T) {
+	bounds := stlBounds{Max: [3]float64{100, 100, 10}}
+	body := stlBounds{Min: [3]float64{75, 25, 0}, Max: [3]float64{90, 40, 5}}
+	cam := cadDimensionViewOf(bounds, "bottom", image.Rect(0, 0, 100, 100))
+	// Looking up with -Y as the camera up vector, X runs right and Y runs down.
+	nearPoint(t, cam.project(body)[0], cadPoint{72, 28})
 }

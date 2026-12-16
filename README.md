@@ -8,16 +8,19 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 `schema/manifest-cad-convert.json` is capability `octoconv.convert.cad`: step to stl, iges to stl. `schema/manifest-cad-render.json` is capability `octoconv.render.cad`: step to png, iges to png, stl to png. `schema/manifest-caddraw-convert.json` is capability `octoconv.convert.caddraw`: dxf to svg, dxf to pdf, dwg to svg, dwg to pdf, dwg to png. `schema/manifest-caddraw-render.json` is capability `octoconv.render.caddraw`: dxf to png, dwg to png. Each capability needs its own worker identity. `legacy.engine` stays `cad` on all four.
 
-## 3D preview surfaces
+## 3D previews
 
-Model render capability version 2 accepts one surface for the whole STEP, IGES or STL model. Set these optional job parameters to preview the same geometry with different materials and finishes.
+Version 2 of `octoconv.render.cad` accepts a single surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
+
+An explicit mode takes precedence. If you omit it, specifying any material, color or finish selects realistic rendering. Both modes support the same views, backgrounds and dimension labels.
 
 | Option | Values | Default |
 | --- | --- | --- |
+| `render_mode` | `technical`, `realistic` | `technical` unless a surface option is present |
 | `material` | `steel`, `aluminum`, `copper` | `steel` |
 | `color` | `natural`, `blue`, `black` | `natural` |
 | `finish` | `bare`, `polished`, `anodized`, `matte_powder_coat` | `bare` |
 
-For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives aluminum a blue metallic finish with fine directional grain. Set `finish` to `matte_powder_coat` for a diffuse blue coating. Natural powder coat is neutral gray. The preview uses studio reflections and surface shading to show the part's shape. An edge-on sheet gets a thin profile when it projects to less than one pixel.
+For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives aluminum a blue metallic finish with fine directional grain. Set `finish` to `matte_powder_coat` for a diffuse blue coating. Natural powder coat is neutral gray. An edge-on sheet gets a thin profile when it projects to less than one pixel.
 
-![Same flanged bushing with the previous preview, bare steel, polished copper, blue anodizing and powder coating](docs/preview-surfaces.jpg)
+![Technical and realistic views of a flanged bushing in bare steel, polished copper, blue anodized aluminum and blue and black powder coats](docs/preview-surfaces.jpg)

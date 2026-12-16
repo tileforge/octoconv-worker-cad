@@ -65,41 +65,66 @@ def unit(a):
     return [x / n for x in a]
 
 
-def studio_environment():
-    """A small linear-light panorama of a photographic studio, generated in memory."""
-    import numpy as np
-    from vtkmodules.util.numpy_support import numpy_to_vtk
-    from vtkmodules.vtkCommonDataModel import vtkImageData
-    from vtkmodules.vtkRenderingCore import vtkTexture
+def studio_lighting(renderer, surf, center, diag, roughness):
+    """Light the part with a distant key and two small reflection sources."""
+    from vtkmodules.vtkRenderingCore import vtkLight
 
-    width, height = 256, 128
-    latitude = (np.arange(height)[:, None] + 0.5) * math.pi / height - math.pi / 2
-    longitude = (np.arange(width)[None, :] + 0.5) * math.tau / width - math.pi
-    radiance = np.broadcast_to(0.12 + 0.15 * np.sin(latitude) ** 2, (height, width)).copy()
-    # Broad panels and a narrow strip leave distinct reflections on bends and chamfers.
-    for azimuth, elevation, half_width, half_height, intensity in (
-        (-1.0, 0.70, 0.86, 0.44, 2.8),
-        (1.65, 0.25, 0.28, 0.82, 2.0),
-        (2.95, -0.55, 0.95, 0.28, 0.9),
-    ):
-        dx = (longitude - azimuth + math.pi) % math.tau - math.pi
-        dy = latitude - elevation
-        radiance += intensity * np.exp(-((dx / half_width) ** 4 + (dy / half_height) ** 4))
-    # A mirror-like plane can reflect a whole panel straight at the camera.
-    # Roll off panel highlights before storing them in the white-background PNG.
-    knee = 0.48
-    excess = np.maximum(radiance - knee, 0.0)
-    radiance = np.minimum(radiance, knee) + 0.42 * (1.0 - np.exp(-excess / 0.42))
-    rgb = np.repeat(radiance.astype(np.float32).reshape(-1, 1), 3, axis=1)
-    image = vtkImageData()
-    image.SetDimensions(width, height, 1)
-    image.GetPointData().SetScalars(numpy_to_vtk(rgb, deep=True))
-    texture = vtkTexture()
-    texture.SetColorModeToDirectScalars()
-    texture.SetInputData(image)
-    texture.InterpolateOn()
-    texture.MipmapOn()
-    return texture
+    key = vtkLight()
+    key.SetLightTypeToSceneLight()
+    key.SetPosition(*[c + v * diag for c, v in zip(center, (0.28, 0.68, 0.95))])
+    key.SetFocalPoint(*center)
+    key.SetIntensity(0.42)
+    renderer.AddLight(key)
+    renderer.UseShadowsOn()
+
+    # Omnidirectional lamps do not add shadow maps. Limit peak intensity
+    # on polished metal to keep the bore edges visible on white.
+    for offset, intensity in (((-0.48, 0.48, 0.48), 1.0), ((-0.52, -0.55, -0.42), 0.6)):
+        light = vtkLight()
+        light.SetLightTypeToSceneLight()
+        light.PositionalOn()
+        light.SetConeAngle(180.0)
+        light.SetPosition(*[c + d * diag for c, d in zip(center, offset)])
+        light.SetFocalPoint(*center)
+        light.SetIntensity(intensity * min(0.4, 4 * roughness ** 4))
+        renderer.AddLight(light)
+
+    # VTK 9.7 exposes the directional light's exponential shadow map only
+    # in the receiver pass. Leave the depth pass's output to VTK.
+    shaders = surf.GetShaderProperty()
+    declaration = "uniform sampler2D shadowMap0;"
+    shaders.AddFragmentShaderReplacement(
+        declaration, False, declaration + "\n#define STUDIO_SHADOW\n", False)
+    shaders.AddFragmentShaderReplacement("//VTK::Light::Impl", False, """
+        #ifdef STUDIO_SHADOW
+        vec4 sc = shadowTransform0 * vertexVC;
+        vec2 uv = sc.xy / sc.w;
+        float receiver = exp(-depthC * (sc.z - 0.004));
+        float lit = 0.0;
+        float weights = 0.0;
+        // Filter visibility on the part, never the projected silhouette or the background.
+        for (int i = -3; i <= 3; ++i) {
+            for (int j = -3; j <= 3; ++j) {
+                vec2 tap = vec2(i, j);
+                float weight = exp(-0.2 * dot(tap, tap));
+                float depth = texture(shadowMap0, uv + tap * 0.002).r;
+                lit += weight * (depth <= 1.0 ? 1.0 : min(1.0, depth * receiver));
+                weights += weight;
+            }
+        }
+        // Approximate two broad studio panels analytically. The direct PBR
+        // lighting (Lo), metal reflectance and surface roughness come from VTK.
+        vec3 R = reflect(-V, N);
+        float sky = 0.18 + 0.16 * R.y * R.y;
+        sky += 0.70 * pow(max(0.0, dot(R, normalize(vec3(-0.86, -0.55, -0.16)))), mix(18.0, 4.0, roughness));
+        sky += 0.82 * pow(max(0.0, dot(R, normalize(vec3(0.90, -0.39, -0.23)))), mix(34.0, 5.0, roughness));
+        vec3 ambient = mix(0.34 * albedo, sky * F0, metallic);
+        vec3 shaded = (ambient + Lo) * (0.5 + 0.5 * lit / weights);
+        vec3 excess = max(shaded - 0.58, vec3(0.0));
+        vec3 capped = min(shaded, vec3(0.58)) + 0.24 * (1.0 - exp(-excess / 0.24));
+        gl_FragData[0].rgb = pow(capped, vec3(1.0 / 2.2));
+        #endif
+    """, False)
 
 
 def anodized_grain(poly, prop, spans, center, diag):
@@ -171,6 +196,20 @@ def subpixel_profile(poly, right, up, pixel_width):
         if high - low >= pixel_width:
             return False
     return True
+
+
+def restore_edge_colors(image):
+    """Undo the white MSAA background blend before writing straight-alpha PNG."""
+    import numpy as np
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    rgba = vtk_to_numpy(image.GetPointData().GetScalars())
+    edges = (rgba[:, 3] > 0) & (rgba[:, 3] < 255)
+    alpha = rgba[edges, 3:4].astype(np.int32)
+    rgb = rgba[edges, :3].astype(np.int32)
+    rgb = ((rgb - (255 - alpha)) * 255 + alpha // 2) // alpha
+    rgba[edges, :3] = np.clip(rgb, 0, 255)
+    image.Modified()
 
 
 def verdict(fd, args, verdict_name, reason, triangles=0, extra=None):
@@ -251,12 +290,14 @@ def render(fd, args):
         tint = COLORS.get(args.color, (0.53, 0.54, 0.55))
     elif args.color != "natural":
         tint = tuple(metal * dye for metal, dye in zip(tint, COLORS[args.color]))
-    prop.SetInterpolationToPBR()
     prop.SetColor(*tint)
-    prop.SetMetallic(metallic)
-    prop.SetRoughness(roughness)
-    if args.finish == "anodized":
-        anodized_grain(clean.GetOutput(), prop, (x1 - x0, y1 - y0, z1 - z0), center, diag)
+
+    transparent = args.background == "transparent"
+    renderer = vtkRenderer()
+    renderer.SetBackground(1.0, 1.0, 1.0)
+    renderer.SetBackgroundAlpha(0.0 if transparent else 1.0)
+    renderer.AutomaticLightCreationOff()
+    renderer.AddActor(surf)
 
     # An edge-on sheet can project to less than a pixel. Draw its profile
     # in the surface colour so that orthographic views still show the part.
@@ -265,40 +306,34 @@ def render(fd, args):
         prop.SetRepresentationToWireframe()
         prop.LightingOff()
         prop.SetLineWidth(2.0)
-
-    transparent = args.background == "transparent"
-    renderer = vtkRenderer()
-    renderer.SetBackground(1.0, 1.0, 1.0)
-    renderer.SetBackgroundAlpha(0.0 if transparent else 1.0)
-    renderer.AutomaticLightCreationOff()
-    renderer.AddActor(surf)
-    renderer.UseImageBasedLightingOn()
-    renderer.SetEnvironmentTexture(studio_environment())
-    key = vtkLight()
-    key.SetLightTypeToCameraLight()
-    key.SetPosition(-0.6, 0.8, 1.0)
-    key.SetFocalPoint(0.0, 0.0, 0.0)
-    key.SetIntensity(0.62)
-    renderer.AddLight(key)
-    # Finite-distance lamps give even broad flat sheet faces a moving highlight.
-    # Scale their positions with the part so mm and inch models light identically.
-    for offset, intensity in (((-0.48, 0.48, 0.48), 1.0),
-                              ((-0.52, -0.55, -0.42), 0.6)):
+    elif args.render_mode == "technical":
+        prop.SetInterpolationToPhong()
+        # Even a polished aluminum face at peak glare needs 20 levels
+        # of contrast against white to pass the content check.
+        prop.SetAmbient(0.52)
+        prop.SetDiffuse(0.54)
+        prop.SetSpecular(0.06 * (1.0 - roughness))
+        prop.SetSpecularPower(24.0)
         light = vtkLight()
-        light.SetLightTypeToSceneLight()
-        light.PositionalOn()
-        light.SetConeAngle(180.0)
-        light.SetPosition(*[c + d * diag for c, d in zip(center, offset)])
-        light.SetFocalPoint(*center)
-        # A point lamp concentrates its energy into a very small highlight
-        # on polished metal. Limit its peak so holes stay visible on white.
-        light.SetIntensity(intensity * min(0.4, 4 * roughness ** 4))
+        light.SetLightTypeToCameraLight()
+        light.SetPosition(-0.42, 0.76, 1.0)
+        light.SetFocalPoint(0.0, 0.0, 0.0)
         renderer.AddLight(light)
-    renderer.UseFXAAOn()
+    else:
+        prop.SetInterpolationToPBR()
+        prop.SetMetallic(metallic)
+        prop.SetRoughness(roughness)
+        if args.finish == "anodized":
+            anodized_grain(clean.GetOutput(), prop, (x1 - x0, y1 - y0, z1 - z0), center, diag)
+        studio_lighting(renderer, surf, center, diag, roughness)
+    # For small axial views, coverage samples preserve the connecting
+    # edge of a folded sheet even when its projected thickness is <1 px.
+    sample_edges = args.size <= 512 and args.view != "iso"
+    renderer.SetUseFXAA(not sample_edges)
 
     win = vtkOSOpenGLRenderWindow()
     win.SetOffScreenRendering(1)
-    win.SetMultiSamples(0)
+    win.SetMultiSamples(4 if sample_edges else 0)
     if transparent:
         win.SetAlphaBitPlanes(1)
     win.SetSize(args.size, args.size)
@@ -317,12 +352,15 @@ def render(fd, args):
     grab = vtkWindowToImageFilter()
     grab.SetInput(win)
     grab.ReadFrontBufferOff()
+    grab.ShouldRerenderOff()
     if transparent:
         grab.SetInputBufferTypeToRGBA()
     grab.Update()
+    if transparent and sample_edges:
+        restore_edge_colors(grab.GetOutput())
     writer = vtkPNGWriter()
     writer.SetFileName(args.dst)
-    writer.SetInputConnection(grab.GetOutputPort())
+    writer.SetInputData(grab.GetOutput())
     writer.Write()
 
     try:
@@ -348,12 +386,18 @@ def main():
     ap.add_argument("--view", default="iso", choices=sorted(VIEWS))
     ap.add_argument("--size", type=int, default=1280)
     ap.add_argument("--background", default="opaque", choices=("opaque", "transparent"))
-    ap.add_argument("--material", default="steel", choices=sorted(METALS))
-    ap.add_argument("--color", default="natural", choices=("natural", *COLORS))
-    ap.add_argument("--finish", default="bare", choices=sorted(FINISHES))
+    ap.add_argument("--render-mode", choices=("technical", "realistic"))
+    ap.add_argument("--material", choices=sorted(METALS))
+    ap.add_argument("--color", choices=("natural", *COLORS))
+    ap.add_argument("--finish", choices=sorted(FINISHES))
     ap.add_argument("src")
     ap.add_argument("dst")
     args = ap.parse_args()
+    if args.render_mode is None:
+        args.render_mode = "realistic" if args.material or args.color or args.finish else "technical"
+    args.material = args.material or "steel"
+    args.color = args.color or "natural"
+    args.finish = args.finish or "bare"
     if not MIN_SIZE <= args.size <= MAX_SIZE:
         sys.stderr.write("cad-render: size out of range\n")
         return EXIT_USAGE

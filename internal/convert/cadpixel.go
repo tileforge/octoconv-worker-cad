@@ -66,15 +66,21 @@ func cadPNGHasAlpha(data []byte) bool {
 }
 
 func JudgeCADPNG(r io.Reader, size int, background string) (CADPixelFacts, error) {
+	_, facts, err := cadJudgeFrame(r, size, background)
+	return facts, err
+}
+
+func cadJudgeFrame(r io.Reader, size int, background string) (image.Image, CADPixelFacts, error) {
 	var facts CADPixelFacts
 	facts.Mode = "none"
 	img, err := cadReadFrame(r, size, background, &facts)
 	if err != nil {
-		return facts, err
+		return nil, facts, err
 	}
-	profile := cadProfile{rows: make([]cadScanline, size), visibleColumns: make([]bool, size)}
+	profile := cadProfile{rows: make([]cadScanline, size), columnCounts: make([]int, size), rowCounts: make([]int, size)}
 	_, surfacePx := cadMeasure(img, &facts, &profile)
-	return facts, cadJudgeFacts(&facts, size, background, surfacePx, &profile)
+	err = cadJudgeFacts(&facts, size, background, surfacePx, &profile)
+	return img, facts, err
 }
 
 func cadReadFrame(r io.Reader, size int, background string, facts *CADPixelFacts) (image.Image, error) {
@@ -179,9 +185,10 @@ type cadScanline struct {
 }
 
 type cadProfile struct {
-	rows           []cadScanline
-	visibleColumns []bool
-	visibleRows    int
+	rows         []cadScanline
+	columnCounts []int
+	rowCounts    []int
+	visibleRows  int
 }
 
 func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaquePx, surfacePx int) {
@@ -243,7 +250,7 @@ func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaqueP
 			if luma, _, _ := color.RGBToYCbCr(r, g, bl); 255-luma >= cadSurfaceMinContrast {
 				surfacePx++
 				if profile != nil {
-					profile.visibleColumns[x] = true
+					profile.columnCounts[x]++
 				}
 			}
 			if r < cadDarkCutoff && g < cadDarkCutoff && bl < cadDarkCutoff {
@@ -258,6 +265,7 @@ func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaqueP
 				profile.rows[y] = cadScanline{left, right}
 				if surfacePx > previousSurface {
 					profile.visibleRows++
+					profile.rowCounts[y] = surfacePx - previousSurface
 				}
 			}
 		}
@@ -305,8 +313,8 @@ func (p *cadProfile) isDiagonal(f *CADPixelFacts, surfacePx int, minLength float
 	}
 	// Two dense endpoints can supply enough pixels while leaving the profile empty in between.
 	visibleColumns := 0
-	for _, visible := range p.visibleColumns[f.BoxX : f.BoxX+f.BoxW] {
-		if visible {
+	for _, visible := range p.columnCounts[f.BoxX : f.BoxX+f.BoxW] {
+		if visible > 0 {
 			visibleColumns++
 		}
 	}
@@ -325,6 +333,32 @@ func (p *cadProfile) isDiagonal(f *CADPixelFacts, surfacePx int, minLength float
 	}
 	width := (high-low)/distance + 1
 	return width < cadThinAspectMax*length
+}
+
+// A folded sheet can have a wide bounding box while occupying very few
+// pixels. Require a visible leg along both axes near the box edges.
+func cadProfileLeg(counts []int, span int) bool {
+	rim := max(1, len(counts)/20)
+	longest, gap := 0, 0
+	for i, count := range counts {
+		if count == 0 {
+			gap++
+			if gap > 1 { // Allow a single empty scanline from antialiasing.
+				return false
+			}
+		} else {
+			gap = 0
+		}
+		if i < rim || i >= len(counts)-rim {
+			longest = max(longest, count)
+		}
+	}
+	return 5*longest >= 4*span
+}
+
+func (p *cadProfile) isFolded(f *CADPixelFacts) bool {
+	return cadProfileLeg(p.rowCounts[f.BoxY:f.BoxY+f.BoxH], f.BoxW) &&
+		cadProfileLeg(p.columnCounts[f.BoxX:f.BoxX+f.BoxW], f.BoxH)
 }
 
 func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int, profile *cadProfile) error {
@@ -350,6 +384,8 @@ func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int,
 			return fmt.Errorf("%w: J1 %d part pixels cannot span a %d px extent", ErrCADRenderRejected, f.Count, long)
 		}
 		f.Mode = "blob"
+	case f.Frac < cadBlobFracMin && aspect >= cadThinAspectMax && profile.isFolded(f):
+		f.Mode = "thin"
 	case diagonal || (aspect < cadThinAspectMax && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long)):
 		f.Mode = "thin"
 	default:

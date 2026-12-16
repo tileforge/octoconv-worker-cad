@@ -129,3 +129,30 @@ func judgeSurfaceFrame(t *testing.T, img image.Image, background string) (CADPix
 	}
 	return JudgeCADPNG(&buf, img.Bounds().Dx(), background)
 }
+
+func TestJudgeCADPNGFoldedSheet(t *testing.T) {
+	metal := image.NewUniform(color.NRGBA{R: 120, G: 135, B: 145, A: 255})
+	for _, rotate := range []bool{false, true} {
+		img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+		paint := func(r image.Rectangle) {
+			if rotate {
+				r = image.Rect(r.Min.Y, r.Min.X, r.Max.Y, r.Max.X)
+			}
+			draw.Draw(img, r, metal, image.Point{}, draw.Src)
+		}
+		paint(image.Rect(16, 90, 17, 160))
+		paint(image.Rect(239, 90, 240, 160))
+		if _, err := judgeSurfaceFrame(t, img, CADBackgroundTr); !errors.Is(err, ErrCADRenderRejected) {
+			t.Fatalf("disconnected walls should fail, got %v", err)
+		}
+		paint(image.Rect(38, 159, 218, 160))
+		if _, err := judgeSurfaceFrame(t, img, CADBackgroundTr); !errors.Is(err, ErrCADRenderRejected) {
+			t.Fatalf("detached base should fail, got %v", err)
+		}
+		paint(image.Rect(16, 159, 240, 160))
+		facts, err := judgeSurfaceFrame(t, img, CADBackgroundTr)
+		if err != nil || facts.Mode != "thin" {
+			t.Fatalf("folded sheet should pass as thin, got %s, %v", facts.Mode, err)
+		}
+	}
+}

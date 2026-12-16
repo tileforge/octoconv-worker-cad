@@ -12,13 +12,14 @@ func TestSurfaceOptionsReachRenderer(t *testing.T) {
 	const renderer = `#!/bin/sh
 while [ "$#" -gt 2 ]; do
   case "$1" in
+    --render-mode) mode=$2 ;;
     --material) material=$2 ;;
     --color) color=$2 ;;
     --finish) finish=$2 ;;
   esac
   shift 2
 done
-printf '%s %s %s' "$material" "$color" "$finish" > "$2"
+printf '%s %s %s %s' "$mode" "$material" "$color" "$finish" > "$2"
 printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1280,"background":"opaque"}'
 `
 	if err := os.WriteFile(filepath.Join(dir, "cad-render"), []byte(renderer), 0o700); err != nil {
@@ -26,10 +27,16 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 	}
 	t.Setenv("PATH", dir)
 	for _, tc := range []struct{ name, options, want string }{
-		{"default", `{}`, "steel natural bare"},
-		{"polished", `{"material":"copper","finish":"polished"}`, "copper natural polished"},
-		{"anodized", `{"material":"aluminum","color":"blue","finish":"anodized"}`, "aluminum blue anodized"},
-		{"powder coat", `{"material":"steel","color":"black","finish":"matte_powder_coat"}`, "steel black matte_powder_coat"},
+		{"default", `{}`, "technical steel natural bare"},
+		{"quality only", `{"quality":"fine"}`, "technical steel natural bare"},
+		{"explicit default metal", `{"material":"steel"}`, "realistic steel natural bare"},
+		{"color only", `{"color":"blue"}`, "realistic steel blue bare"},
+		{"finish only", `{"finish":"bare"}`, "realistic steel natural bare"},
+		{"explicit realistic", `{"render_mode":"realistic"}`, "realistic steel natural bare"},
+		{"explicit technical", `{"render_mode":"technical","material":"aluminum","color":"blue","finish":"anodized"}`, "technical aluminum blue anodized"},
+		{"polished", `{"material":"copper","finish":"polished"}`, "realistic copper natural polished"},
+		{"anodized", `{"material":"aluminum","color":"blue","finish":"anodized"}`, "realistic aluminum blue anodized"},
+		{"powder coat", `{"material":"steel","color":"black","finish":"matte_powder_coat"}`, "realistic steel black matte_powder_coat"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts, err := ParseCADOpts([]byte(tc.options))
@@ -49,7 +56,7 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 }
 
 func TestSurfaceOptionsApplyOnlyToModelRenders(t *testing.T) {
-	for key, value := range map[string]string{"material": "steel", "color": "natural", "finish": "bare"} {
+	for key, value := range map[string]string{"render_mode": "technical", "material": "steel", "color": "natural", "finish": "bare"} {
 		opts, err := CADOptsFromMap(map[string]any{key: value})
 		if err != nil {
 			t.Fatal(err)

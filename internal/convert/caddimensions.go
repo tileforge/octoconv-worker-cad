@@ -56,7 +56,7 @@ func cadDimensionViewOf(b stlBounds, view string, frame image.Rectangle) cadDime
 	case "top":
 		right, up = [3]float64{1, 0, 0}, [3]float64{0, 1, 0}
 	case "bottom":
-		right, up = [3]float64{-1, 0, 0}, [3]float64{0, 1, 0}
+		right, up = [3]float64{1, 0, 0}, [3]float64{0, -1, 0}
 	default:
 		right = [3]float64{1 / math.Sqrt2, 1 / math.Sqrt2, 0}
 		up = [3]float64{-1 / math.Sqrt(6), 1 / math.Sqrt(6), 2 / math.Sqrt(6)}
@@ -246,7 +246,7 @@ func cadDimensionNumber(v float64) string {
 	return text
 }
 
-func cadDimensionTitle(doc measurements.Document) string {
+func cadDimensionTitle(doc measurements.Document) (string, string) {
 	values := make([]string, 3)
 	for i := range values {
 		values[i] = cadDimensionNumber(doc.BBox.Max[i] - doc.BBox.Min[i])
@@ -258,7 +258,34 @@ func cadDimensionTitle(doc measurements.Document) string {
 	if doc.UnitSource == measurements.SourceClientAssumed {
 		unit += " (assumed)"
 	}
-	return "Size: " + strings.Join(values, " × ") + " " + unit
+	return "Size: " + strings.Join(values, " × "), unit
+}
+
+const cadDimensionOffset = 0.04
+
+// Fit the projected box, excluding the renderer's empty border. Dimension
+// lines run below and to the right. In isometric views the lower left
+// dimension also extends half its normal offset to the left.
+func cadDimensionFrame(bounds stlBounds, view string, size int, textSize, titleBottom float64) image.Rectangle {
+	side := float64(size)
+	margin := side * 0.04
+	gutter := side*cadDimensionOffset + textSize*1.4
+	left := margin
+	if view == CADViewIso {
+		left += gutter / 2
+	}
+	top := titleBottom + side*0.02
+	end := side - margin - gutter
+	var width, height float64
+	for _, p := range cadDimensionProjection(bounds, view, image.Rect(0, 0, size, size)) {
+		width = max(width, math.Abs(2*p[0]-side))
+		height = max(height, math.Abs(2*p[1]-side))
+	}
+	scale := min(1.0, (end-left)/width, (end-top)/height)
+	n := int(math.Floor(side * scale))
+	x := int(math.Round((left + end - float64(n)) / 2))
+	y := int(math.Round((top + end - float64(n)) / 2))
+	return image.Rect(x, y, x+n, y+n)
 }
 
 func cadDimensionImage(
@@ -273,22 +300,29 @@ func cadDimensionImage(
 	if opts.Background == CADBackgroundOpq {
 		draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	}
-	frame := image.Rect(size*14/100, size*16/100, size*84/100, size*86/100)
-	// Keep the inset square even when rounding at small output sizes.
-	frame.Max.Y = frame.Min.Y + frame.Dx()
-	draw.CatmullRom.Scale(dst, frame, src, src.Bounds(), draw.Over, nil)
 	parsed, err := opentype.Parse(goregular.TTF)
 	if err != nil {
 		return nil, fmt.Errorf("parse dimension font: %w", err)
 	}
-	textSize := max(9.0, float64(size)*0.022)
+	textSize := max(11.0, float64(size)*0.025)
 	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: textSize, DPI: 72})
 	if err != nil {
 		return nil, fmt.Errorf("create dimension font: %w", err)
 	}
 	defer face.Close()
-	ink := image.NewUniform(color.RGBA{R: 74, G: 87, B: 94, A: 255})
-	pen := cadDimensionPen{image: dst, ink: ink, width: max(0.8, float64(size)/1100)}
+	titleSize := max(12.5, float64(size)*0.034)
+	titleFace, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: titleSize, DPI: 72})
+	if err != nil {
+		return nil, fmt.Errorf("create heading font: %w", err)
+	}
+	defer titleFace.Close()
+	ink := image.NewUniform(color.RGBA{R: 43, G: 57, B: 69, A: 255})
+	pen := cadDimensionPen{image: dst, ink: ink, width: max(1.15, float64(size)/600)}
+	titleBottom := pen.heading(doc, titleFace)
+	frame := cadDimensionFrame(bounds, opts.View, size, textSize, float64(titleBottom))
+	// The empty camera border can extend into the heading.
+	model := dst.SubImage(image.Rect(0, titleBottom, size, size)).(*image.RGBA)
+	draw.ApproxBiLinear.Scale(model, frame, src, src.Bounds(), draw.Over, nil)
 	points := cadDimensionProjection(bounds, opts.View, frame)
 	for _, line := range cadDimensionLines(points, doc.BBox) {
 		pen.dimension(line, face, textSize)
@@ -296,23 +330,41 @@ func cadDimensionImage(
 	for _, line := range cadBodyDimensionLines(bounds, doc, opts.View, frame, factor) {
 		pen.dimension(line, face, textSize)
 	}
-	title := cadDimensionTitle(doc)
-	titleSize := float64(size) * 0.038
-	titleFace, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: titleSize, DPI: 72})
-	if err != nil {
-		return nil, fmt.Errorf("create heading font: %w", err)
-	}
-	defer titleFace.Close()
-	label := cadDimensionText(title, titleFace, ink)
-	pen.text(label, cadPoint{float64(size) / 2, float64(size) * 0.07}, 0)
 	return dst, nil
 }
 
 type cadDimensionPen struct {
-	image  *image.RGBA
-	ink    *image.Uniform
-	width  float64
-	labels []image.Rectangle
+	image   *image.RGBA
+	ink     *image.Uniform
+	width   float64
+	labels  []image.Rectangle
+	strokes []cadStroke
+	safe    image.Rectangle
+}
+
+func (p *cadDimensionPen) heading(doc measurements.Document, face font.Face) int {
+	size := p.image.Bounds().Dx()
+	y := size * 4 / 100
+	width := size * 90 / 100
+	title, unit := cadDimensionTitle(doc)
+	rows := []string{title + " " + unit}
+	if font.MeasureString(face, rows[0]).Ceil()+2 > width {
+		// Keep unit provenance legible on thumbnails.
+		rows = []string{title, unit}
+	}
+	for _, row := range rows {
+		label := cadDimensionText(row, face, p.ink)
+		w, h := label.Bounds().Dx(), label.Bounds().Dy()
+		if w > width {
+			w, h = width, h*width/w
+		}
+		x := (size - w) / 2
+		draw.BiLinear.Scale(p.image, image.Rect(x, y, x+w, y+h), label, label.Bounds(), draw.Over, nil)
+		y += h + 3
+	}
+	p.safe = p.image.Bounds().Inset(size / 50)
+	p.safe.Min.Y = y
+	return y
 }
 
 func (p cadDimensionPen) polygon(points ...cadPoint) {
@@ -349,25 +401,65 @@ func (p cadDimensionPen) line(a, b cadPoint) {
 	p.polygon(a.add(n), b.add(n), b.add(n.mul(-1)), a.add(n.mul(-1)))
 }
 
+type cadStroke [2]cadPoint
+
+// Separate the stroke and label on the two screen axes, then on the stroke
+// normal. A diagonal's bounding rectangle alone covers much of the model.
+func (s cadStroke) overlaps(r image.Rectangle) bool {
+	a, b := s[0], s[1]
+	if max(a[0], b[0]) < float64(r.Min.X) || min(a[0], b[0]) > float64(r.Max.X) ||
+		max(a[1], b[1]) < float64(r.Min.Y) || min(a[1], b[1]) > float64(r.Max.Y) {
+		return false
+	}
+	n := cadPoint{a[1] - b[1], b[0] - a[0]}
+	center := cadPoint{float64(r.Min.X+r.Max.X) / 2, float64(r.Min.Y+r.Max.Y) / 2}
+	extent := (math.Abs(n[0])*float64(r.Dx()) + math.Abs(n[1])*float64(r.Dy())) / 2
+	return math.Abs(n.dot(a)-n.dot(center)) <= extent
+}
+
 func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textSize float64) {
 	size := float64(p.image.Bounds().Dx())
-	offset := line.Normal.mul(size * 0.045)
+	offset := line.Normal.mul(size * cadDimensionOffset)
 	a, b := line.Start.add(offset), line.End.add(offset)
-	for _, end := range []cadPoint{line.Start, line.End} {
-		p.line(end.add(line.Normal.mul(size*0.006)), end.add(line.Normal.mul(size*0.058)))
-	}
-	p.line(a, b)
 	v := b.add(a.mul(-1))
 	length := math.Hypot(v[0], v[1])
 	tangent := v.mul(1 / length)
-	arrow := max(3, size*0.008)
+	arrow := max(3.5, size*0.01)
 	label := cadDimensionText(line.Value, face, p.ink)
-	outside := length < float64(label.Bounds().Dx())+4*arrow
-	sign := 1.0
-	if outside {
-		sign = -1
-		p.line(a.add(tangent.mul(-2*arrow)), b.add(tangent.mul(2*arrow)))
+	space := length - float64(label.Bounds().Dx())
+	strokes := [3]cadStroke{{a, b}}
+	for i, end := range []cadPoint{line.Start, line.End} {
+		strokes[i+1] = cadStroke{end.add(line.Normal.mul(size * 0.007)), end.add(line.Normal.mul(size * (cadDimensionOffset + 0.011)))}
 	}
+	sign := 1.0
+	if space < 4*arrow {
+		sign = -1
+		strokes[0] = cadStroke{a.add(tangent.mul(-2 * arrow)), b.add(tangent.mul(2 * arrow))}
+		space += 4 * arrow
+	}
+	// Reserve the whole annotation before painting. Neither extension lines
+	// nor arrowheads of a later body may cross a higher priority label.
+	padding := int(math.Ceil(arrow * 0.3))
+	for _, s := range strokes {
+		for _, end := range s {
+			if !image.Pt(int(end[0]), int(end[1])).In(p.safe) {
+				return
+			}
+		}
+		for _, occupied := range p.labels {
+			if s.overlaps(occupied.Inset(-padding)) {
+				return
+			}
+		}
+	}
+	center := a.add(b).mul(0.5).add(line.Normal.mul(textSize * 0.85))
+	if space < 0 || !p.text(label, center, tangent, space/2) {
+		return // Short axes still appear in the heading.
+	}
+	for _, s := range strokes {
+		p.line(s[0], s[1])
+	}
+	p.strokes = append(p.strokes, strokes[:]...)
 	for i, end := range []cadPoint{a, b} {
 		direction := tangent.mul(sign)
 		if i == 1 {
@@ -377,15 +469,6 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 		n := line.Normal.mul(arrow * 0.3)
 		p.polygon(end, base.add(n), base.add(n.mul(-1)))
 	}
-	angle := math.Atan2(v[1], v[0])
-	if angle > math.Pi/2 {
-		angle -= math.Pi
-	}
-	if angle < -math.Pi/2 {
-		angle += math.Pi
-	}
-	center := a.add(b).mul(0.5).add(line.Normal.mul(textSize * 0.85))
-	p.text(label, center, angle)
 }
 
 func cadDimensionText(text string, face font.Face, ink image.Image) *image.RGBA {
@@ -397,48 +480,27 @@ func cadDimensionText(text string, face font.Face, ink image.Image) *image.RGBA 
 	return img
 }
 
-func (p *cadDimensionPen) text(label *image.RGBA, center cadPoint, angle float64) {
-	size := float64(p.image.Bounds().Dx())
+func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, reach float64) bool {
 	w, h := float64(label.Bounds().Dx()), float64(label.Bounds().Dy())
-	c, s := math.Cos(angle), math.Sin(angle)
+	c, s := tangent[0], tangent[1]
+	if c < 0 {
+		c, s = -c, -s
+	}
 	halfW, halfH := (math.Abs(c)*w+math.Abs(s)*h)/2, (math.Abs(s)*w+math.Abs(c)*h)/2
-	scale := min(1.0, size*0.90/(2*halfW), size*0.90/(2*halfH))
-	halfW, halfH = halfW*scale, halfH*scale
-	margin := size * 0.04
-	normal, tangent := cadPoint{-s, c}, cadPoint{c, s}
-	step := max(h, w/3)
-	moves := []cadPoint{{0, 0}}
-	for i := 1; i <= 8; i++ {
-		moves = append(moves, normal.mul(float64(i)*step))
-	}
-	for i := 1; i <= 8; i++ {
-		moves = append(moves, tangent.mul(float64(i)*step), tangent.mul(-float64(i)*step))
-	}
-	placed := false
-	for _, move := range moves {
-		candidate := center.add(move)
-		candidate[0] = max(margin+halfW, min(size-margin-halfW, candidate[0]))
-		candidate[1] = max(margin+halfH, min(size-margin-halfH, candidate[1]))
+	// Slide only along the dimension line so each value stays with its arrows.
+	for _, move := range []float64{0, 0.5, -0.5, 1, -1} {
+		candidate := center.add(tangent.mul(reach * move))
 		rect := image.Rect(int(math.Floor(candidate[0]-halfW)), int(math.Floor(candidate[1]-halfH)),
 			int(math.Ceil(candidate[0]+halfW)), int(math.Ceil(candidate[1]+halfH)))
-		collides := false
-		for _, occupied := range p.labels {
-			if rect.Overlaps(occupied.Inset(-2)) {
-				collides = true
-				break
-			}
+		padded := rect.Inset(-2)
+		if !rect.In(p.safe) || slices.ContainsFunc(p.labels, padded.Overlaps) ||
+			slices.ContainsFunc(p.strokes, func(line cadStroke) bool { return line.overlaps(padded) }) {
+			continue
 		}
-		if !collides {
-			center = candidate
-			p.labels = append(p.labels, rect)
-			placed = true
-			break
-		}
+		p.labels = append(p.labels, rect)
+		transform := f64.Aff3{c, -s, candidate[0] - c*w/2 + s*h/2, s, c, candidate[1] - s*w/2 - c*h/2}
+		draw.BiLinear.Transform(p.image, transform, label, label.Bounds(), draw.Over, nil)
+		return true
 	}
-	if !placed {
-		return // The heading retains the value if no clear label placement fits.
-	}
-	c, s = c*scale, s*scale
-	transform := f64.Aff3{c, -s, center[0] - c*w/2 + s*h/2, s, c, center[1] - s*w/2 - c*h/2}
-	draw.BiLinear.Transform(p.image, transform, label, label.Bounds(), draw.Over, nil)
+	return false
 }

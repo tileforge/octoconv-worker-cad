@@ -26,6 +26,7 @@ var (
 	cadQualities   = map[string]bool{"draft": true, "standard": true, "fine": true}
 	cadBackgrounds = map[string]bool{"opaque": true, "transparent": true}
 	cadUnits       = map[string]bool{"mm": true, "cm": true, "m": true, "inch": true, "foot": true, "micrometre": true}
+	cadRenderModes = map[string]bool{"technical": true, "realistic": true}
 	cadMaterials   = map[string]bool{"steel": true, "copper": true, "aluminum": true}
 	cadColors      = map[string]bool{"natural": true, "blue": true, "black": true}
 	cadFinishes    = map[string]bool{"bare": true, "polished": true, "anodized": true, "matte_powder_coat": true}
@@ -38,6 +39,7 @@ type CADOpts struct {
 	Background string `json:"background,omitempty"`
 	AssumeUnit string `json:"assume_unit,omitempty"`
 	Dimensions *bool  `json:"dimensions,omitempty"`
+	RenderMode string `json:"render_mode,omitempty"`
 	Material   string `json:"material,omitempty"`
 	Color      string `json:"color,omitempty"`
 	Finish     string `json:"finish,omitempty"`
@@ -79,6 +81,12 @@ func ParseCADOpts(raw []byte) (CADOpts, error) {
 				return CADOpts{}, err
 			}
 			o.AssumeUnit = s
+		case "render_mode":
+			s, err := cadClosedString(key, value, cadRenderModes)
+			if err != nil {
+				return CADOpts{}, err
+			}
+			o.RenderMode = s
 		case "material":
 			s, err := cadClosedString(key, value, cadMaterials)
 			if err != nil {
@@ -181,6 +189,10 @@ func CADOptsFromMap(m map[string]any) (CADOpts, error) {
 	return ParseCADOpts(raw)
 }
 
+func (o CADOpts) hasSurface() bool {
+	return o.Material != "" || o.Color != "" || o.Finish != ""
+}
+
 func (o CADOpts) Resolved() CADOpts {
 	if o.View == "" {
 		o.View = CADViewIso
@@ -194,6 +206,13 @@ func (o CADOpts) Resolved() CADOpts {
 	}
 	if o.Background == "" {
 		o.Background = CADBackgroundOpq
+	}
+	// Resolve legacy surface requests before applying the surface defaults.
+	if o.RenderMode == "" {
+		o.RenderMode = "technical"
+		if o.hasSurface() {
+			o.RenderMode = "realistic"
+		}
 	}
 	if o.Material == "" {
 		o.Material = "steel"
@@ -223,9 +242,9 @@ func ValidateCADApplicability(engine, operation, source, target string, o CADOpt
 		return fmt.Errorf("cad options are only valid for cad-engine conversions")
 	}
 	format := NormalizeFormat(source)
-	if o.Material != "" || o.Color != "" || o.Finish != "" {
+	if o.RenderMode != "" || o.hasSurface() {
 		if operation != OperationRender || (format != "step" && format != "iges" && format != "stl") || NormalizeFormat(target) != "png" {
-			return fmt.Errorf("material, color and finish apply only to 3D CAD renders")
+			return fmt.Errorf("render_mode, material, color and finish apply only to 3D CAD renders")
 		}
 	}
 	if format == "dxf" || format == "dwg" {

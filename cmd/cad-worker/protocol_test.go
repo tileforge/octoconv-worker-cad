@@ -694,16 +694,19 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 	convert.Default = convert.NewRegistry()
 	t.Cleanup(func() { convert.Default = old })
 	convert.Default.Register(optionsRenderConverter{})
-	const custom = `{"color":"blue","dimensions":false,"finish":"anodized","material":"aluminum","size":512}`
+	const custom = `{"color":"blue","dimensions":false,"finish":"anodized","material":"aluminum","render_mode":"technical","size":512}`
 	for _, tc := range []struct {
 		name, cap, from           string
 		version                   int
 		raw, wantOutput, errorKey string
 	}{
 		{"surface and render options", "cad", "step", 2, custom, custom, ""},
+		{"STL realistic", "cad", "stl", 2, `{"render_mode":"realistic"}`, `{"render_mode":"realistic"}`, ""},
+		{"legacy surface", "cad", "step", 2, `{"material":"steel"}`, `{"material":"steel"}`, ""},
 		{"omitted", "cad", "step", 2, "", "null", ""},
 		{"drawing stays optionless", "caddraw", "dxf", 1, custom, "null", ""},
 		{"previous manifest", "cad", "step", 1, custom, "null", ""},
+		{"invalid mode", "cad", "step", 2, `{"render_mode":"fine"}`, "", "render_mode"},
 		{"invalid material", "cad", "step", 2, `{"material":"silver"}`, "", "material"},
 		{"quality on STL", "cad", "stl", 2, `{"quality":"fine"}`, "", "quality"},
 		{"invalid object", "cad", "step", 2, `[]`, "", "object"},

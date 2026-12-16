@@ -40,9 +40,57 @@ def render(src, dst, *options):
     return vtk_to_numpy(scalars).reshape(256, 256, -1).astype(int)
 
 
+def folded_sheet(path):
+    # A horizontal base and an upright wall at its far end. Viewed from
+    # directly above, only the shadow reveals the vertical face.
+    a, b, c, d = (0, 0, 0), (2, 0, 0), (2, 2, 0), (0, 2, 0)
+    e, f = (2, 2, 1), (0, 2, 1)
+    faces = [(a, b, c), (a, c, d), (d, c, e), (d, e, f)]
+    with path.open("wb") as stream:
+        stream.write(bytes(80) + struct.pack("<I", len(faces)))
+        for triangle in faces:
+            stream.write(struct.pack("<12fH", 0, 0, 0, *triangle[0], *triangle[1], *triangle[2], 0))
+
+
+def test_modes_and_shadow(src, dst):
+    folded_sheet(src)
+    opts = ["--view", "top", "--background", "transparent"]
+    default = render(src, dst, *opts)
+    technical = render(src, dst, *opts, "--render-mode", "technical")
+    realistic = render(src, dst, *opts, "--render-mode", "realistic")
+    assert np.array_equal(default, technical)
+    assert np.array_equal(realistic, render(src, dst, *opts, "--material", "steel"))
+    for frame in (technical, realistic):
+        assert frame[0, 0, 3] == 0
+        assert np.all(frame[32:224, 32:224, 3] == 255)
+    # Across the shadow boundary the light fades over several pixels.
+    row = realistic[32:224, 128, :3].mean(axis=1)
+    low, high = row.min(), row.max()
+    assert high - low > 15, (low, high)
+    assert np.count_nonzero((row > low + 3) & (row < high - 3)) >= 2
+    assert np.ptp(technical[32:224, 128, 0]) < 4
+
+
+def test_polished_sheet(src, dst):
+    # A sheet facing the half-vector between the camera and the key light
+    # should stay distinguishable from the background even at peak glare.
+    for mode, slope_x, slope_y in (("technical", 0.18, -0.327), ("realistic", -0.13, -0.317)):
+        corners = [(x, y, x * slope_x + y * slope_y) for x, y in ((-1,-1), (1,-1), (1,1), (-1,1))]
+        with src.open("wb") as stream:
+            stream.write(bytes(80) + struct.pack("<I", 2))
+            for a, b, c in ((0, 1, 2), (0, 2, 3)):
+                stream.write(struct.pack("<12fH", 0, 0, 0, *corners[a], *corners[b], *corners[c], 0))
+        frame = render(src, dst, "--view", "top", "--render-mode", mode,
+                       "--material", "aluminum", "--finish", "polished")
+        luma = frame[64:192, 64:192, :3] @ [0.299, 0.587, 0.114]
+        assert luma.max() <= 235, (mode, luma.max())
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         src, dst = Path(tmp) / "bushing.stl", Path(tmp) / "preview.png"
+        test_polished_sheet(src, dst)
+        test_modes_and_shadow(src, dst)
         make_bushing(src)
         # A face-on annulus has constant shading on its top. Ink would leave a
         # dark ring inside that face, especially around the through bore.
@@ -50,6 +98,13 @@ def main():
         row = face[128, :, :3].mean(axis=1)
         bore = np.flatnonzero(row[128:] < 245)[0] + 128
         assert min(row[bore:bore + 5]) >= row[bore + 8] - 12, row[bore:bore + 10]
+
+        # MSAA coverage belongs in alpha. Compositing the transparent PNG on
+        # white should reproduce the opaque frame, including antialiased rims.
+        rgba = render(src, dst, "--view", "top", "--background", "transparent")
+        alpha = rgba[:, :, 3:4]
+        on_white = (rgba[:, :, :3] * alpha + 127) // 255 + 255 - alpha
+        assert np.max(np.abs(on_white - face)) <= 3
 
         polished = render(src, dst, "--view", "top", "--material", "aluminum", "--finish", "polished")
         top_face = face[:, :, :3].mean(axis=2) < 225
