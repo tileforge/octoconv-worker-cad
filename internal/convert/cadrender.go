@@ -194,6 +194,10 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 		"--color", o.Color,
 		"--finish", o.Finish,
 	}
+	// A frame that gets dimension labels will be encoded again in Go.
+	if *o.Dimensions {
+		args = append(args, "--compression", "2")
+	}
 	if source.mesh != nil {
 		x.files = []*os.File{source.mesh}
 		args = append(args, "--mesh-fd", "3")

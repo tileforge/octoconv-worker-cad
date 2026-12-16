@@ -125,6 +125,12 @@ def main():
         test_modes_and_shadow(src, dst)
         test_technical_shoulder(src, dst)
         make_bushing(src)
+        # Deflate settings for the final and the transient PNG must produce
+        # identical pixels, including coverage in the alpha channel.
+        draft = render(src, dst, "--compression", "2", "--background", "transparent")
+        final = render(src, dst, "--compression", "9", "--background", "transparent")
+        assert np.array_equal(draft, final)
+
         # A face-on annulus has constant shading on its top. Ink would leave a
         # dark ring inside that face, especially around the through bore.
         face = render(src, dst, "--view", "top")
