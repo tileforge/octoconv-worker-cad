@@ -49,24 +49,28 @@ func main() {
 	if err != nil {
 		log.Fatalf("cad sandbox: %v", err)
 	}
-	preflight := convert.CADPreflight
-	switch os.Getenv("CAD_STACK") {
+	preflightCtx, cancelPreflight := context.WithTimeout(ctx, cadPreflightTimeout)
+	stack := os.Getenv("CAD_STACK")
+	switch stack {
 	case "model":
-		convert.Default.Replace(conv)
-		convert.Default.Replace(convert.CADRenderConverter{CADConverter: conv})
+		err = convert.CADPreflight(preflightCtx, &conv)
 	case "drawing":
-		convert.Default.Replace(convert.CADDXFConverter{CADConverter: conv})
-		convert.Default.Replace(convert.CADDXFRenderConverter{CADConverter: conv})
-		preflight = convert.CADPreflightDrawing
+		err = convert.CADPreflightDrawing(preflightCtx, conv)
 	default:
+		cancelPreflight()
 		log.Fatalf("cad protocol: CAD_STACK must be model or drawing")
 	}
-
-	preflightCtx, cancelPreflight := context.WithTimeout(ctx, cadPreflightTimeout)
-	err = preflight(preflightCtx, conv)
 	cancelPreflight()
 	if err != nil {
 		log.Fatalf("cad sandbox preflight: %v", err)
+	}
+
+	if stack == "model" {
+		convert.Default.Replace(conv)
+		convert.Default.Replace(convert.CADRenderConverter{CADConverter: conv})
+	} else {
+		convert.Default.Replace(convert.CADDXFConverter{CADConverter: conv})
+		convert.Default.Replace(convert.CADDXFRenderConverter{CADConverter: conv})
 	}
 
 	dial, err := loadProtocolDial()
