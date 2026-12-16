@@ -277,10 +277,11 @@ type cadVerdict struct {
 	Triangles int    `json:"triangles"`
 	Entities  *int   `json:"entities"`
 
-	View       string  `json:"view"`
-	Size       int     `json:"size"`
-	Background string  `json:"background"`
-	ProjAspect float64 `json:"proj_aspect"`
+	View       string          `json:"view"`
+	Size       int             `json:"size"`
+	Background string          `json:"background"`
+	ProjAspect float64         `json:"proj_aspect"`
+	Projection json.RawMessage `json:"projection"`
 
 	Texts             int            `json:"texts"`
 	Uncovered         int            `json:"uncovered"`

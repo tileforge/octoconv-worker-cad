@@ -330,7 +330,7 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 	for _, background := range []string{CADBackgroundOpq, CADBackgroundTr} {
 		path := filepath.Join(w.jobDir, "preflight-"+background+".png")
 		o := CADOpts{Size: &size, Background: background}.Resolved()
-		if err := r.renderStage(ctx, w.jobDir, cadRenderSource{mesh: mesh}, path, o); err != nil {
+		if _, err := r.renderStage(ctx, w.jobDir, cadRenderSource{mesh: mesh}, path, o); err != nil {
 			return fmt.Errorf("the cad render stage cannot render a file inside the job directory (%s) under its sandbox: %w", background, err)
 		}
 		f, err := os.Open(path)
@@ -364,7 +364,7 @@ func cadPreflightRenderDenied(ctx context.Context, r CADRenderConverter, w prefl
 	}
 	size := cadPreflightFrame
 	outPNG := filepath.Join(w.jobDir, "neg.png")
-	err = r.renderStage(ctx, w.jobDir, cadRenderSource{path: outsideSTL}, outPNG, CADOpts{Size: &size}.Resolved())
+	_, err = r.renderStage(ctx, w.jobDir, cadRenderSource{path: outsideSTL}, outPNG, CADOpts{Size: &size}.Resolved())
 	if err := requireCADDenied("cad render", err); err != nil {
 		return err
 	}

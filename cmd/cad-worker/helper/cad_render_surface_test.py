@@ -1,4 +1,6 @@
 """Image-level checks for the offscreen renderer. Run with the model image's Python."""
+import itertools
+import json
 import math
 import struct
 import subprocess
@@ -30,14 +32,40 @@ def make_bushing(path):
             f.write(struct.pack("<12fH", 0, 0, 0, *a, *b, *c, 0))
 
 
-def render(src, dst, *options):
-    subprocess.run([sys.executable, "-IB", str(Path(__file__).with_name("cad-render")),
-                    "--size", "256", *options, str(src), str(dst)], check=True)
+def render_with_verdict(src, dst, *options):
+    output = subprocess.check_output([sys.executable, "-IB", str(Path(__file__).with_name("cad-render")),
+                                      "--size", "256", *options, str(src), str(dst)])
+    verdict = json.loads(output.decode().removeprefix("CADVERDICT "))
     reader = vtkPNGReader()
     reader.SetFileName(str(dst))
     reader.Update()
     scalars = reader.GetOutput().GetPointData().GetScalars()
-    return vtk_to_numpy(scalars).reshape(256, 256, -1).astype(int)
+    return vtk_to_numpy(scalars).reshape(256, 256, -1).astype(int), verdict
+
+
+def render(src, dst, *options):
+    return render_with_verdict(src, dst, *options)[0]
+
+
+def test_projection(src, dst):
+    # A translated, asymmetric tetrahedron distinguishes opposite views.
+    vertices = np.array([[0, 0, 0], [4, 0, 0], [0, 3, 0], [0, 0, 2]]) + [1e6, -1e6, 12]
+    with src.open("wb") as stream:
+        stream.write(bytes(80) + struct.pack("<I", 4))
+        for a, b, c in itertools.combinations(vertices, 3):
+            stream.write(struct.pack("<12fH", 0, 0, 0, *a, *b, *c, 0))
+    center = (vertices.min(axis=0) + vertices.max(axis=0)) / 2
+    for view in ("front", "back", "left", "right", "top", "bottom", "iso"):
+        frame, verdict = render_with_verdict(src, dst, "--view", view, "--background", "transparent")
+        # VTK's reader delivers the bottom row first. Labels use PNG coordinates.
+        ys, xs = np.nonzero(frame[::-1, :, 3] > 64)
+        projection = np.asarray(verdict["projection"])
+        points = np.column_stack((vertices - center, np.ones(4))) @ projection.T * 256
+        for x, y in points:
+            assert np.min(np.hypot(xs + 0.5 - x, ys + 0.5 - y)) < 3, (view, x, y)
+        for coords, pixels in zip(points.T, (xs, ys)):
+            assert abs(coords.min() - pixels.min()) < 2, view
+            assert abs(coords.max() - pixels.max() - 1) < 2, view
 
 
 def folded_sheet(path):
@@ -89,6 +117,7 @@ def test_polished_sheet(src, dst):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         src, dst = Path(tmp) / "bushing.stl", Path(tmp) / "preview.png"
+        test_projection(src, dst)
         test_polished_sheet(src, dst)
         test_modes_and_shadow(src, dst)
         make_bushing(src)

@@ -25,7 +25,7 @@ func TestDimensionPNGPreservesGradientAndLabels(t *testing.T) {
 	for _, background := range []string{CADBackgroundOpq, CADBackgroundTr} {
 		t.Run(background, func(t *testing.T) {
 			opts := CADOpts{Size: new(size), Background: background, View: CADViewIso}
-			annotated, err := cadDimensionImage(src, bounds, doc, opts, 1)
+			annotated, err := cadDimensionImage(src, bounds, doc, opts, 1, testProjection(bounds, opts.View))
 			if err != nil {
 				t.Fatal(err)
 			}
