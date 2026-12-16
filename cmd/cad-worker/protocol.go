@@ -846,6 +846,9 @@ func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]an
 	if err != nil {
 		return nil, err
 	}
+	if a.CapabilityVersion == 2 && len(parsed.BodySurfaces) > 0 {
+		return nil, errors.New("body_surfaces requires CAD render version 3")
+	}
 	if a.CapabilityVersion == 2 && parsed.Color == convert.CADColorSource {
 		return nil, errors.New("source color requires CAD render version 3")
 	}

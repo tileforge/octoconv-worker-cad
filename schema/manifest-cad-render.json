@@ -21,6 +21,19 @@
           "assume_unit": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot", "micrometre"]},
           "dimensions": {"type": "boolean", "default": true},
           "render_mode": {"type": "string", "enum": ["technical", "realistic"]},
+          "body_surfaces": {
+            "type": "array", "minItems": 1, "maxItems": 127,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["body"], "minProperties": 2,
+              "properties": {
+                "body": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+                "material": {"type": "string", "enum": ["steel", "copper", "aluminum"]},
+                "color": {"type": "string", "enum": ["natural", "blue", "black", "source"]},
+                "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat"]}
+              }
+            }
+          },
           "material": {"type": "string", "enum": ["steel", "copper", "aluminum"], "default": "steel"},
           "color": {"type": "string", "enum": ["natural", "blue", "black", "source"], "default": "natural", "description": "Use source only for STEP previews to read surface colors from the file."},
           "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat"], "default": "bare"}
