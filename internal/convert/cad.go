@@ -83,6 +83,7 @@ var (
 )
 
 type CADConverter struct {
+	shaders       *cadShaderSeed
 	Sandbox       *engineSandbox
 	GuardTimeout  time.Duration
 	MeshTimeout   time.Duration

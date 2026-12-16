@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/convert"
+	"github.com/tileforge/octoconv-worker-cad/schema"
 )
 
 const (
@@ -109,7 +110,9 @@ type protocolDial struct {
 func manifestOperation(manifest []byte) (string, error) {
 	var doc struct {
 		Capabilities []struct {
-			Legacy *struct {
+			ID      string `json:"id"`
+			Version int    `json:"version"`
+			Legacy  *struct {
 				Operation string `json:"operation"`
 				Engine    string `json:"engine"`
 			} `json:"legacy"`
@@ -118,7 +121,14 @@ func manifestOperation(manifest []byte) (string, error) {
 	if err := json.Unmarshal(manifest, &doc); err != nil || len(doc.Capabilities) != 1 || doc.Capabilities[0].Legacy == nil {
 		return "", errors.New("cad protocol manifest")
 	}
-	legacy := doc.Capabilities[0].Legacy
+	capability := doc.Capabilities[0]
+	if capability.ID == "octoconv.render.cad" && capability.Version >= 3 {
+		sum := sha256.Sum256(manifest)
+		if capability.Version != 3 || hex.EncodeToString(sum[:]) != schema.ModelRenderDigest() {
+			return "", errors.New("cad protocol: render manifest does not match the worker build")
+		}
+	}
+	legacy := capability.Legacy
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
@@ -517,14 +527,20 @@ type helloJSON struct {
 }
 
 type helloRequestJSON struct {
-	ProtocolVersion int    `json:"protocol_version"`
-	WorkerID        string `json:"worker_id"`
-	ManifestSHA256  string `json:"manifest_sha256"`
-	FreeSlots       int    `json:"free_slots"`
+	Extensions      map[string]string `json:"extensions,omitempty"`
+	ProtocolVersion int               `json:"protocol_version"`
+	WorkerID        string            `json:"worker_id"`
+	ManifestSHA256  string            `json:"manifest_sha256"`
+	FreeSlots       int               `json:"free_slots"`
 }
 
 func (c *protocolClient) hello(ctx context.Context) (helloJSON, error) {
+	var extensions map[string]string
+	if digest := schema.ModelRenderDigest(); c.manifestSHA == digest {
+		extensions = map[string]string{"cad_render_manifest_sha256": digest}
+	}
 	body, err := json.Marshal(helloRequestJSON{
+		Extensions:      extensions,
 		ProtocolVersion: protocolVersion,
 		WorkerID:        c.workerID.String(),
 		ManifestSHA256:  c.manifestSHA,
@@ -817,12 +833,27 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
 	// Earlier model manifests and the drawing and conversion workers consume no parameters.
-	if len(a.Parameters) == 0 || operation != convert.OperationRender || a.CapabilityID != "octoconv.render.cad" || a.CapabilityVersion != 2 {
+	if operation != convert.OperationRender || a.CapabilityID != "octoconv.render.cad" || a.CapabilityVersion == 1 {
+		return nil, nil
+	}
+	if a.CapabilityVersion != 2 && a.CapabilityVersion != 3 {
+		return nil, errors.New("unsupported CAD render capability version")
+	}
+	if len(a.Parameters) == 0 {
 		return nil, nil
 	}
 	parsed, err := convert.ParseCADOpts(a.Parameters)
 	if err != nil {
 		return nil, err
+	}
+	if a.CapabilityVersion == 2 && len(parsed.BodySurfaces) > 0 {
+		return nil, errors.New("body_surfaces requires CAD render version 3")
+	}
+	if a.CapabilityVersion == 2 && parsed.Color == convert.CADColorSource {
+		return nil, errors.New("source color requires CAD render version 3")
+	}
+	if a.CapabilityVersion == 2 && parsed.View == convert.CADViewAuto {
+		return nil, errors.New("automatic view requires CAD render version 3")
 	}
 	if err := convert.ValidateCADApplicability(convert.EngineCAD, operation, from, to, parsed); err != nil {
 		return nil, err

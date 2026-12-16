@@ -2,7 +2,7 @@
   "capabilities": [
     {
       "id": "octoconv.render.cad",
-      "version": 2,
+      "version": 3,
       "legacy": {"operation": "render", "engine": "cad"},
       "client_operation": "render",
       "inputs": [{"role": "source", "min": 1, "max": 1}],
