@@ -22,7 +22,7 @@
           "dimensions": {"type": "boolean", "default": true},
           "render_mode": {"type": "string", "enum": ["technical", "realistic"]},
           "material": {"type": "string", "enum": ["steel", "copper", "aluminum"], "default": "steel"},
-          "color": {"type": "string", "enum": ["natural", "blue", "black"], "default": "natural"},
+          "color": {"type": "string", "enum": ["natural", "blue", "black", "source"], "default": "natural", "description": "Use source only for STEP previews to read surface colors from the file."},
           "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat"], "default": "bare"}
         }
       },

@@ -253,13 +253,16 @@ func (c CADConverter) meshStage(ctx context.Context, jobDir, format, inPath, out
 	return classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 }
 
-func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPath, quality, measure string, mesh *os.File) (cadVerdict, error) {
+func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPath string, opts CADOpts, measure string, mesh *os.File) (cadVerdict, error) {
 	x, err := c.cadStage(jobDir, cadMeshReadOnly, cadMeshEngines)
 	if err != nil {
 		return cadVerdict{}, err
 	}
 	x.files = []*os.File{mesh}
-	args := []string{"--format", format, "--quality", quality}
+	args := []string{"--format", format, "--quality", opts.Quality}
+	if opts.Color == CADColorSource {
+		args = append(args, "--source-colors")
+	}
 	if format == "stl" {
 		args = []string{"stats"}
 	}

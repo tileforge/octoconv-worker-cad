@@ -21,7 +21,7 @@ type cadRenderSource struct {
 	path           string // Standalone renderer and filesystem denial preflight.
 }
 
-func validateRenderMesh(mesh *os.File, triangles int) (stlBounds, error) {
+func validateRenderMesh(mesh *os.File, triangles int, sourceColors bool) (stlBounds, error) {
 	const stride = 3 * 3 * 4
 	if triangles > CADMaxRenderTriangles {
 		return stlBounds{}, fmt.Errorf("cad: %w: %d render triangles", ErrCADTooComplex, triangles)
@@ -33,10 +33,16 @@ func validateRenderMesh(mesh *os.File, triangles int) (stlBounds, error) {
 	if err != nil {
 		return stlBounds{}, fmt.Errorf("cad: stat preview mesh: %w", err)
 	}
-	if triangles < 1 || stat.Size() != int64(triangles)*stride {
+	// With source colors the XYZ plane is followed by one sRGB triplet and
+	// a presence byte per triangle. The vertex scanner only reads XYZ.
+	size := int64(triangles) * stride
+	if sourceColors {
+		size += int64(triangles) * 4
+	}
+	if triangles < 1 || stat.Size() != size {
 		return stlBounds{}, fmt.Errorf("cad: %w: %d mesh bytes for %d triangles", ErrCADEmptyResult, stat.Size(), triangles)
 	}
-	_, bounds, err := scanTriangles(io.NewSectionReader(mesh, 0, stat.Size()), int64(triangles), stride, 0)
+	_, bounds, err := scanTriangles(io.NewSectionReader(mesh, 0, int64(triangles)*stride), int64(triangles), stride, 0)
 	return bounds, err
 }
 
@@ -101,12 +107,12 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return fmt.Errorf("cad: create preview mesh: %w", err)
 	}
 	defer mesh.Close()
-	verdict, err := c.previewMeshStage(ctx, jobDir, format, inPath, o.Quality, draftPath, mesh)
+	verdict, err := c.previewMeshStage(ctx, jobDir, format, inPath, o, draftPath, mesh)
 	if err != nil {
 		return err
 	}
 	triangles := verdict.Triangles
-	meshBounds, err := validateRenderMesh(mesh, triangles)
+	meshBounds, err := validateRenderMesh(mesh, triangles, o.Color == CADColorSource)
 	if err != nil {
 		return err
 	}

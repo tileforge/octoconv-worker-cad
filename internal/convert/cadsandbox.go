@@ -326,11 +326,11 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 		return err
 	}
 	defer mesh.Close()
-	verdict, err := r.previewMeshStage(ctx, w.jobDir, "stl", stl, "standard", filepath.Join(w.jobDir, "render-measure.json"), mesh)
+	verdict, err := r.previewMeshStage(ctx, w.jobDir, "stl", stl, CADOpts{Quality: CADQualityStd}, filepath.Join(w.jobDir, "render-measure.json"), mesh)
 	if err != nil {
 		return err
 	}
-	if _, err := validateRenderMesh(mesh, verdict.Triangles); err != nil {
+	if _, err := validateRenderMesh(mesh, verdict.Triangles, false); err != nil {
 		return err
 	}
 	// llvmpipe specialises shaders for the framebuffer. Warm the default

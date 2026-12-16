@@ -30,6 +30,7 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 		{"default", `{}`, "technical steel natural bare"},
 		{"quality only", `{"quality":"fine"}`, "technical steel natural bare"},
 		{"explicit default metal", `{"material":"steel"}`, "realistic steel natural bare"},
+		{"STEP colors", `{"color":"source"}`, "realistic steel source bare"},
 		{"color only", `{"color":"blue"}`, "realistic steel blue bare"},
 		{"finish only", `{"finish":"bare"}`, "realistic steel natural bare"},
 		{"explicit realistic", `{"render_mode":"realistic"}`, "realistic steel natural bare"},
@@ -79,6 +80,19 @@ func TestSurfaceOptionsApplyOnlyToModelRenders(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), key) {
 				t.Errorf("%s = %#v: %v", key, invalid, err)
 			}
+		}
+	}
+}
+
+func TestSourceColorRequiresSTEP(t *testing.T) {
+	o, err := ParseCADOpts([]byte(`{"color":"source"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"step", "stp", "stl", "iges", "dxf", "dwg"} {
+		err := ValidateCADApplicability(EngineCAD, OperationRender, format, "png", o)
+		if (err == nil) != (format == "step" || format == "stp") {
+			t.Fatalf("source %s: %v", format, err)
 		}
 	}
 }

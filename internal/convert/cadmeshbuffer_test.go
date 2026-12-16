@@ -40,7 +40,7 @@ func TestPreviewMeshValidation(t *testing.T) {
 			if _, err := mesh.Write(data); err != nil {
 				t.Fatal(err)
 			}
-			bounds, err := validateRenderMesh(mesh, tc.triangles)
+			bounds, err := validateRenderMesh(mesh, tc.triangles, false)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -48,5 +48,22 @@ func TestPreviewMeshValidation(t *testing.T) {
 				t.Fatalf("bounds %+v", bounds)
 			}
 		})
+	}
+}
+
+func TestCADSourceColorPlane(t *testing.T) {
+	for _, size := range []int{36, 39, 40, 41} {
+		f, err := newRenderMesh(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(int64(size)); err != nil {
+			t.Fatal(err)
+		}
+		_, err = validateRenderMesh(f, 1, true)
+		f.Close()
+		if (size == 40) != (err == nil) {
+			t.Fatalf("%d bytes, got %v", size, err)
+		}
 	}
 }

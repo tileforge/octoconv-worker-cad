@@ -424,17 +424,61 @@ def measure_draft(fmt, src, shape, triangles):
     return draft
 
 
-def write_faces(shape, mesh_fd, count):
+def step_face_colors(doc, shape):
+    """Propagate occurrence colors down the same located shape tree as the mesh."""
+    from OCP.Quantity import Quantity_TOC_sRGB
+    from OCP.TDF import TDF_LabelSequence
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopTools import TopTools_IndexedMapOfShape
+    from OCP.TopoDS import TopoDS_Iterator
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    from OCP.XCAFPrs import XCAFPrs, XCAFPrs_IndexedDataMapOfShapeStyle
+
+    labels = TDF_LabelSequence()
+    XCAFDoc_DocumentTool.ShapeTool_s(doc.Main()).GetFreeShapes(labels)
+    styles = XCAFPrs_IndexedDataMapOfShapeStyle()
+    for i in range(1, labels.Length() + 1):
+        XCAFPrs.CollectStyleSettings_s(labels.Value(i), TopLoc_Location(), styles)
+
+    index, colors = TopTools_IndexedMapOfShape(), {}
+    pending = [(shape, None)] if styles.Extent() else []
+    while pending:
+        item, color = pending.pop()
+        key = styles.FindIndex(item)
+        if key and styles.FindFromIndex(key).IsSetColorSurf():
+            rgb = styles.FindFromIndex(key).GetColorSurf().Values(Quantity_TOC_sRGB)
+            color = (*[round(max(0, min(1, c)) * 255) for c in rgb], 1)
+        if item.ShapeType() == TopAbs_FACE:
+            if color is not None:
+                colors[index.Add(item)] = color
+            continue
+        children = TopoDS_Iterator(item)
+        while children.More():
+            pending.append((children.Value(), color))
+            children.Next()
+    return index, colors
+
+
+def write_faces(shape, mesh_fd, count, doc=None):
     """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
     import numpy as np
     from OCP.RWMesh import RWMesh_FaceIterator
 
-    os.ftruncate(mesh_fd, count * 36)
+    # The optional color plane follows the contiguous XYZ data. Each record
+    # stores sRGB and a presence flag so black differs from an unstyled face.
+    os.ftruncate(mesh_fd, count * (40 if doc is not None else 36))
     with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
         triangles = np.ndarray((count, 3, 3), dtype="<f4", buffer=storage)
+        if doc is not None:
+            index, colors = step_face_colors(doc, shape)
+            styles = np.ndarray((count, 4), dtype=np.uint8, buffer=storage, offset=count * 36)
         offset = 0
         faces = RWMesh_FaceIterator(shape)
         while faces.More():
+            if doc is not None:
+                color = colors.get(index.FindIndex(faces.Face()), (0, 0, 0, 0))
+                styles[offset:offset + faces.NbTriangles()] = color
             nodes = np.fromiter(
                 (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper() + 1)),
                 dtype=(np.float32, 3), count=faces.NbNodes())
@@ -453,7 +497,7 @@ def write_faces(shape, mesh_fd, count):
     return offset
 
 
-def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
+def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
@@ -462,7 +506,20 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
     from OCP.STEPControl import STEPControl_Reader
     from OCP.StlAPI import StlAPI_Writer
 
-    reader = IGESControl_Reader() if fmt == "iges" else STEPControl_Reader()
+    doc = None
+    if source_colors:
+        from OCP.STEPCAFControl import STEPCAFControl_Reader
+        from OCP.TCollection import TCollection_ExtendedString
+        from OCP.TDocStd import TDocStd_Document
+
+        doc = TDocStd_Document(TCollection_ExtendedString("MDTV-XCAF"))
+        reader = STEPCAFControl_Reader()
+        reader.SetColorMode(True)
+        reader.SetGDTMode(False)
+        reader.SetPropsMode(False)
+        reader.SetViewMode(False)
+    else:
+        reader = IGESControl_Reader() if fmt == "iges" else STEPControl_Reader()
     if not Interface_Static.SetCVal_s("xstep.cascade.unit", "MM"):
         sys.stderr.write("cad-mesh: cannot pin xstep.cascade.unit\n")
         return 1
@@ -471,12 +528,18 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
         if reader.ReadFile(src) != IFSelect_RetDone:
             verdict(fd, "unreadable", "read_failed", load_fails=fails)
             return EXIT_UNREADABLE
-        fails, numeric = load_check(reader)
+        fails, numeric = load_check(reader.Reader() if source_colors else reader)
         if numeric > 0:
             verdict(fd, "unreadable", "load_check_fail", load_fails=fails)
             return EXIT_UNREADABLE
-        reader.TransferRoots()
-        shape = reader.OneShape()
+        if source_colors:
+            if not reader.Transfer(doc):
+                verdict(fd, "unreadable", "no_shape", load_fails=fails)
+                return EXIT_UNREADABLE
+            shape = reader.Reader().OneShape()
+        else:
+            reader.TransferRoots()
+            shape = reader.OneShape()
         if shape.IsNull():
             verdict(fd, "unreadable", "no_shape", load_fails=fails)
             return EXIT_UNREADABLE
@@ -528,7 +591,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
             if expected == 0:
                 verdict(fd, "empty", "no_triangles", load_fails=fails)
                 return EXIT_EMPTY
-            triangles = write_faces(shape, mesh_fd, expected)
+            triangles = write_faces(shape, mesh_fd, expected, doc)
             if triangles != expected:
                 verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
                 return EXIT_UNREADABLE
@@ -894,10 +957,13 @@ def main():
     ap.add_argument("--format", required=True, choices=("step", "iges"))
     ap.add_argument("--quality", choices=sorted(QUALITY), default="standard")
     ap.add_argument("--measure", default="")
+    ap.add_argument("--source-colors", action="store_true")
     args = parse_output(ap, sys.argv[1:])
+    if args.source_colors and (args.format != "step" or args.mesh_fd is None):
+        ap.error("source colors require a STEP preview")
     fd = os.dup(1)
     os.dup2(2, 1)
-    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles)
+    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors)
 
 
 if __name__ == "__main__":

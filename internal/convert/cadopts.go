@@ -15,6 +15,7 @@ const (
 
 	CADViewIso       = "iso"
 	CADViewAuto      = "auto"
+	CADColorSource   = "source"
 	CADQualityStd    = "standard"
 	CADBackgroundOpq = "opaque"
 	CADBackgroundTr  = "transparent"
@@ -29,7 +30,7 @@ var (
 	cadUnits       = map[string]bool{"mm": true, "cm": true, "m": true, "inch": true, "foot": true, "micrometre": true}
 	cadRenderModes = map[string]bool{"technical": true, "realistic": true}
 	cadMaterials   = map[string]bool{"steel": true, "copper": true, "aluminum": true}
-	cadColors      = map[string]bool{"natural": true, "blue": true, "black": true}
+	cadColors      = map[string]bool{"natural": true, "blue": true, "black": true, CADColorSource: true}
 	cadFinishes    = map[string]bool{"bare": true, "polished": true, "anodized": true, "matte_powder_coat": true}
 )
 
@@ -247,6 +248,9 @@ func ValidateCADApplicability(engine, operation, source, target string, o CADOpt
 		if operation != OperationRender || (format != "step" && format != "iges" && format != "stl") || NormalizeFormat(target) != "png" {
 			return fmt.Errorf("render_mode, material, color and finish apply only to 3D CAD renders")
 		}
+	}
+	if o.Color == CADColorSource && format != "step" {
+		return fmt.Errorf("source colors apply only to a STEP preview")
 	}
 	if format == "dxf" || format == "dwg" {
 		switch {

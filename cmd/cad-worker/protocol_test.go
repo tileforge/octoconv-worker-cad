@@ -701,6 +701,8 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 		version                   int
 		raw, wantOutput, errorKey string
 	}{
+		{"source colors", "cad", "step", 3, `{"color":"source"}`, `{"color":"source"}`, ""},
+		{"v2 has no source colors", "cad", "step", 2, `{"color":"source"}`, "", "color"},
 		{"automatic view", "cad", "step", 3, `{"view":"auto"}`, `{"view":"auto"}`, ""},
 		{"v2 has no auto view", "cad", "step", 2, `{"view":"auto"}`, "", "view"},
 		{"unknown model version", "cad", "step", 4, custom, "", "version"},
