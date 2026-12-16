@@ -291,6 +291,7 @@ func buildCADMeasurements(d cadMeasureDraft, assumeUnit string) (measurements.Do
 			}
 		}
 	}
+	doc.BilletVolume, doc.MaterialUtilization = doc.StockMetrics()
 	if err := doc.Validate(); err != nil {
 		return measurements.Document{}, fmt.Errorf("%w: %w", ErrCADMeasure, err)
 	}

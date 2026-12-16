@@ -26,3 +26,12 @@ An explicit mode takes precedence. If you omit it, specifying any material, colo
 For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives aluminum a blue metallic finish with fine directional grain. Set `finish` to `matte_powder_coat` for a diffuse blue coating. Natural powder coat is neutral gray. An edge-on sheet gets a thin profile when it projects to less than one pixel.
 
 ![Technical and realistic views of a flanged bushing in bare steel, polished copper, blue anodized aluminum and blue and black powder coats](docs/preview-surfaces.jpg)
+
+### Stock measurements
+
+STEP, IGES and STL previews can include two optional fields in the `octoconv.measurements/v1` JSON sidecar.
+
+- `billet_volume` is the product of the three unrounded extents of the model's axis-aligned bounding box, in cubic document units. With `unit: "unspecified"`, it uses cubic model units. An open mesh can still have a measurable billet.
+- `material_utilization` is `volume / billet_volume`, a fraction from 0 to 1. For example, a 3 cm³ part in a 9 cm³ billet uses one third of the material. The worker omits this field if the volume is unavailable, the mesh has findings or the ratio is invalid. Ratios above 1 by at most `1e-9` round down to 1.
+
+Drawings and models without three positive extents omit both fields. Older sidecars remain valid. Deploy the updated measurements reader before the worker because older strict readers reject unknown fields.

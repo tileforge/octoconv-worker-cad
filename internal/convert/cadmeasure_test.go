@@ -26,6 +26,97 @@ func writeDraft(t *testing.T, raw string) string {
 	return path
 }
 
+func readMeasurementSidecar(t *testing.T, draft cadMeasureDraft) measurements.Document {
+	t.Helper()
+	doc, err := buildCADMeasurements(draft, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := measurements.Validate(raw)
+	if err != nil {
+		t.Fatalf("invalid sidecar %s: %v", raw, err)
+	}
+	return got
+}
+
+func TestCADMeasurementsReportStockInCubicDocumentUnits(t *testing.T) {
+	t.Parallel()
+
+	doc := readMeasurementSidecar(t, cadMeasureDraft{
+		Format:        measurements.FormatSTEP,
+		DeclaredUnit:  measurements.UnitCM,
+		AppliedFactor: floatPtr(10),
+		BBox:          measurements.BBox{Min: []float64{-10, 20, -30}, Max: []float64{5, 40, 0}},
+		Solids:        intPtr(1),
+		ClosedSolids:  intPtr(1),
+		Volume:        floatPtr(3000),
+		Area:          floatPtr(1000),
+	})
+	if v := doc.BilletVolume; v == nil || *v != 9 {
+		t.Fatalf("billet_volume = %s, want 9 cm³", factorWord(v))
+	}
+	if v := doc.MaterialUtilization; v == nil || *v != 1.0/3 {
+		t.Fatalf("material_utilization = %s, want 1/3", factorWord(v))
+	}
+}
+
+func TestCADMeasurementsOmitUnavailableStockFields(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		depth      float64
+		volume     *float64
+		reason     string
+		findings   []string
+		wantBillet bool
+		wantRatio  bool
+	}{
+		{name: "flat mesh", reason: measurements.ReasonSTLNotWatertight},
+		{name: "open mesh", depth: 2, reason: measurements.ReasonSTLNotWatertight, wantBillet: true},
+		{name: "invalid solid", depth: 2, reason: measurements.ReasonInvalidSolid, wantBillet: true},
+		{
+			name: "unreliable mesh volume", depth: 2, volume: floatPtr(1),
+			findings: []string{measurements.FindingSTLUnoriented}, wantBillet: true,
+		},
+		{name: "overlapping shells", depth: 2, volume: floatPtr(3), wantBillet: true},
+		{name: "roundoff", depth: 2, volume: floatPtr(2.000000001), wantBillet: true, wantRatio: true},
+		{name: "underflowed fraction", depth: 2, volume: floatPtr(math.SmallestNonzeroFloat64), wantBillet: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			draft := cadMeasureDraft{
+				Format:       measurements.FormatSTL,
+				BBox:         measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{1, 1, tc.depth}},
+				Volume:       tc.volume,
+				NullReason:   tc.reason,
+				MeshFindings: tc.findings,
+			}
+			if tc.volume != nil {
+				draft.Area = floatPtr(10)
+			}
+			doc := readMeasurementSidecar(t, draft)
+			if doc.Unit != measurements.UnitUnspecified || doc.UnitSource != measurements.SourceNone {
+				t.Fatalf("unexpected unit %s from %s", doc.Unit, doc.UnitSource)
+			}
+			hasBillet := doc.BilletVolume != nil
+			hasRatio := doc.MaterialUtilization != nil
+			if hasBillet != tc.wantBillet || hasRatio != tc.wantRatio {
+				t.Fatalf("unexpected stock fields: billet present %t, utilization present %t", hasBillet, hasRatio)
+			}
+			if v := doc.BilletVolume; v != nil && *v != 2 {
+				t.Fatalf("billet_volume = %g, want 2", *v)
+			}
+			if v := doc.MaterialUtilization; v != nil && *v != 1 {
+				t.Fatalf("material_utilization = %g, want 1", *v)
+			}
+		})
+	}
+}
+
 func TestDraftKeepsSkipCountsAndScalesSolidBoxes(t *testing.T) {
 	dxf := writeDraft(t, `{
 		"format":"dxf","declared_unit":"mm","declared_unit_raw":"","applied_factor":1,
@@ -41,6 +132,9 @@ func TestDraftKeepsSkipCountsAndScalesSolidBoxes(t *testing.T) {
 	doc, err := buildCADMeasurements(parsed, "")
 	if err != nil {
 		t.Fatalf("build dxf: %v", err)
+	}
+	if doc.BilletVolume != nil || doc.MaterialUtilization != nil {
+		t.Fatal("drawing includes 3D stock measurements")
 	}
 	if doc.Skipped["IMAGE"] != 2 || doc.Skipped["PROXY:ACAD_PROXY_ENTITY"] != 1 || len(doc.Skipped) != 2 {
 		t.Fatalf("skipped = %v", doc.Skipped)
