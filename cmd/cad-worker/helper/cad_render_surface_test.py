@@ -11,10 +11,12 @@ from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOImage import vtkPNGReader
 
 
-def make_bushing(path):
+def make_bushing(path, chamfer_boss=True):
     # A turned flange, with a chamfered outside diameter and a through bore.
     profile = [(0.5, 0), (1.9, 0), (2, 0.1), (2, 0.55), (1.9, 0.65),
-               (1.1, 0.65), (1.1, 1.55), (1, 1.65), (0.5, 1.65)]
+               (1.1, 0.65)]
+    profile.extend([(1.1, 1.55), (1, 1.65)] if chamfer_boss else [(1.1, 1.65)])
+    profile.append((0.5, 1.65))
     rings = []
     for radius, z in profile:
         rings.append([(radius * math.cos(i * math.tau / 96),
@@ -71,6 +73,17 @@ def test_modes_and_shadow(src, dst):
     assert np.ptp(technical[32:224, 128, 0]) < 4
 
 
+def test_technical_shoulder(src, dst):
+    # From above, the vertical shoulder at radius 1.1 projects to zero width.
+    # The parallel faces should differ subtly without a dark ring between them.
+    make_bushing(src, chamfer_boss=False)
+    frame = render(src, dst, "--view", "top", "--render-mode", "technical")
+    row = frame[128, :, :3].mean(axis=1)
+    boss, flange = row[170], row[210]
+    assert 6 <= boss - flange <= 24, (boss, flange)
+    assert row[170:211].min() >= flange - 2
+
+
 def test_polished_sheet(src, dst):
     # A sheet facing the half-vector between the camera and the key light
     # should stay distinguishable from the background even at peak glare.
@@ -86,11 +99,31 @@ def test_polished_sheet(src, dst):
         assert luma.max() <= 235, (mode, luma.max())
 
 
+def test_tilted_strip(src, dst):
+    for angle, width in ((-65, 0.25), (45, 0.75), (15, 1.0), (45, 1.25)):
+        c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+        # Fit the rotated strip inside the renderer's 6% margins, in pixels.
+        length = (256 * 0.88 - width * min(abs(c), abs(s))) / max(abs(c), abs(s))
+        corners = [(x*c - y*s, x*s + y*c, 0)
+                   for x, y in ((-length/2, -width/2), (length/2, -width/2),
+                                (length/2, width/2), (-length/2, width/2))]
+        with src.open("wb") as stream:
+            stream.write(bytes(80) + struct.pack("<I", 2))
+            for a, b, d in ((0, 1, 2), (0, 2, 3)):
+                stream.write(struct.pack("<12fH", 0, 0, 0, *corners[a], *corners[b], *corners[d], 0))
+        frame = render(src, dst, "--view", "top", "--background", "transparent")
+        # Only subpixel strips should gain the two-pixel wireframe.
+        coverage = frame[:, :, 3].sum() / 255 / length
+        assert (coverage > 1.75) == (width < 1), (angle, width, coverage)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         src, dst = Path(tmp) / "bushing.stl", Path(tmp) / "preview.png"
+        test_tilted_strip(src, dst)
         test_polished_sheet(src, dst)
         test_modes_and_shadow(src, dst)
+        test_technical_shoulder(src, dst)
         make_bushing(src)
         # A face-on annulus has constant shading on its top. Ink would leave a
         # dark ring inside that face, especially around the through bore.

@@ -75,6 +75,26 @@ func TestJudgeCADPNGDiagonalProfile(t *testing.T) {
 	}{
 		{"rising", func(img *image.NRGBA, x int) { img.SetNRGBA(x, 240-x*2/3, metal) }, true},
 		{"falling", func(img *image.NRGBA, x int) { img.SetNRGBA(x, x, metal) }, true},
+		{"one pixel seam", func(img *image.NRGBA, x int) {
+			if x != 127 {
+				img.SetNRGBA(x, x, metal)
+			}
+		}, true},
+		{"separated diagonal runs", func(img *image.NRGBA, x int) {
+			if x <= 65 || x >= 190 {
+				img.SetNRGBA(x, x, metal)
+			}
+		}, false},
+		{"separated shallow runs", func(img *image.NRGBA, x int) {
+			if x <= 65 || x >= 190 {
+				img.SetNRGBA(x, 100+x/4, metal)
+			}
+		}, false},
+		{"separated steep runs", func(img *image.NRGBA, y int) {
+			if y <= 65 || y >= 190 {
+				img.SetNRGBA(100+y/4, y, metal)
+			}
+		}, false},
 		{"half frame along the diagonal", func(img *image.NRGBA, x int) {
 			if x >= 75 && x < 181 {
 				img.SetNRGBA(x, x, metal)
