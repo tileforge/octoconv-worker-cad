@@ -64,6 +64,28 @@ func TestCADMeasurementsReportStockInCubicDocumentUnits(t *testing.T) {
 	}
 }
 
+func TestCADMeasurementsOmitUtilizationForPartialVolume(t *testing.T) {
+	t.Parallel()
+
+	doc := readMeasurementSidecar(t, cadMeasureDraft{
+		Format:       measurements.FormatIGES,
+		BBox:         measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{1, 2, 3}},
+		Solids:       intPtr(2),
+		ClosedSolids: intPtr(1),
+		Volume:       floatPtr(3),
+		Area:         floatPtr(10),
+	})
+	if v := doc.Volume; v == nil || *v != 3 {
+		t.Fatal("expected to retain the volume of the closed solid")
+	}
+	if v := doc.BilletVolume; v == nil || *v != 6 {
+		t.Fatal("expected to retain the overall billet volume")
+	}
+	if doc.MaterialUtilization != nil {
+		t.Fatal("partial volume must not count as utilization of the whole billet")
+	}
+}
+
 func TestCADMeasurementsOmitUnavailableStockFields(t *testing.T) {
 	t.Parallel()
 

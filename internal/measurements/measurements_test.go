@@ -11,6 +11,8 @@ func TestValidateStockMetrics(t *testing.T) {
 	t.Parallel()
 
 	const solid = `"format":"stl","bbox":{"min":[0,0,0],"max":[1,2,3]},"volume":3,"area":10`
+	const partial = `"format":"step","bbox":{"min":[0,0,0],"max":[1,2,3]},
+		"solids":2,"closed_solids":1,"volume":3,"area":10,"billet_volume":6`
 	const open = `"format":"stl","bbox":{"min":[0,0,0],"max":[1,2,3]},
 		"volume":null,"volume_null_reason":"stl_not_watertight","area":null,"area_null_reason":"stl_not_watertight"`
 	const drawing = `"format":"dxf","bbox":{"min":[0,0],"max":[1,2]},
@@ -22,6 +24,8 @@ func TestValidateStockMetrics(t *testing.T) {
 	}{
 		{name: "legacy", fields: solid, valid: true},
 		{name: "both", fields: solid + `,"billet_volume":6,"material_utilization":0.5`, valid: true},
+		{name: "partial volume", fields: partial, valid: true},
+		{name: "partial utilization", fields: partial + `,"material_utilization":0.5`},
 		{name: "open", fields: open + `,"billet_volume":6`, valid: true},
 		{name: "null billet", fields: solid + `,"billet_volume":null`},
 		{name: "null fraction", fields: solid + `,"billet_volume":6,"material_utilization":null`},

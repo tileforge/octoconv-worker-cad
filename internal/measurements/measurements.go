@@ -122,6 +122,11 @@ func (d Document) StockMetrics() (billetVolume, materialUtilization *float64) {
 	if d.Volume == nil || len(d.MeshFindings) != 0 {
 		return &billet, nil
 	}
+	// STEP and IGES report only the sum over closed solids.
+	partialVolume := d.Solids != nil && d.ClosedSolids != nil && *d.ClosedSolids < *d.Solids
+	if partialVolume {
+		return &billet, nil
+	}
 	ratio := *d.Volume / billet
 	// Allow roundoff on a full billet, but do not hide overlapping solids.
 	if !(ratio > 0 && ratio <= 1+stockTolerance) {
