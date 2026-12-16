@@ -1,4 +1,5 @@
 """Round-trip STEP colors through the same shared buffer used by the worker."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -63,15 +64,33 @@ def main():
                 assert green.sum() == 2, group
                 group = group[~green]
             assert np.allclose(group, rgb, atol=0.51), group
-        for mode in ("technical", "realistic"):
-            run("cad-render", "--color", "source", "--render-mode", mode, "--view", "top", "--size", 256, dst)
+        def render(mode, *extra):
+            run("cad-render", "--color", "source", "--render-mode", mode, "--view", "top", "--size", 256, *extra, dst)
             reader = vtkPNGReader()
             reader.SetFileName(str(dst))
             reader.Update()
             pixels = vtk_to_numpy(reader.GetOutput().GetPointData().GetScalars()).reshape(256, 256, -1)
-            red, blue, plain = pixels[128, [48, 128, 208], :3].astype(int)
+            return pixels[128, [48, 128, 208], :3].astype(int)
+
+        for mode in ("technical", "realistic"):
+            red, blue, plain = render(mode)
             assert red[0] > red[1] + 45 and blue[2] > blue[0] + 45, (mode, red, blue)
             assert np.ptp(plain) < 40 and plain.max() < 245, plain
+
+        # The request order differs from solid order. The middle solid
+        # keeps its source color, and the two outside solids override it.
+        overrides = [{"body": 2, "material": "copper", "color": "natural", "finish": "polished"},
+                     {"body": 0, "color": "black", "finish": "matte_powder_coat"}]
+        run("cad-mesh", "--format", "step", "--max-triangles", 36, "--source-colors",
+            "--body-indices", "[2,0]", src)
+        data = os.pread(fd, 2000, 0)
+        styles = np.frombuffer(data, dtype=np.uint8, offset=36 * 36).reshape(36, 4)
+        for i, index in enumerate([2, 0, 1]):
+            assert np.all((styles[centers[:, 0] // 12 == i, 3] >> 1) == index)
+        for mode in ("technical", "realistic"):
+            black, blue, copper = render(mode, "--body-surfaces", json.dumps(overrides))
+            assert black.max() < 130 and np.ptp(black) < 40, (mode, black)
+            assert blue[2] > blue[0] + 45 and copper[0] > copper[2] + 15, (mode, blue, copper)
     print("ok")
 
 

@@ -424,14 +424,9 @@ def measure_draft(fmt, src, shape, triangles):
     return draft
 
 
-def step_face_colors(doc, shape):
-    """Propagate occurrence colors down the same located shape tree as the mesh."""
-    from OCP.Quantity import Quantity_TOC_sRGB
+def step_styles(doc):
     from OCP.TDF import TDF_LabelSequence
-    from OCP.TopAbs import TopAbs_FACE
     from OCP.TopLoc import TopLoc_Location
-    from OCP.TopTools import TopTools_IndexedMapOfShape
-    from OCP.TopoDS import TopoDS_Iterator
     from OCP.XCAFDoc import XCAFDoc_DocumentTool
     from OCP.XCAFPrs import XCAFPrs, XCAFPrs_IndexedDataMapOfShapeStyle
 
@@ -440,45 +435,59 @@ def step_face_colors(doc, shape):
     styles = XCAFPrs_IndexedDataMapOfShapeStyle()
     for i in range(1, labels.Length() + 1):
         XCAFPrs.CollectStyleSettings_s(labels.Value(i), TopLoc_Location(), styles)
+    return styles
 
-    index, colors = TopTools_IndexedMapOfShape(), {}
-    pending = [(shape, None)] if styles.Extent() else []
+
+def face_styles(shape, doc, body_indices):
+    """Walk in solid_summary order, preserving separate occurrences of shared faces."""
+    from OCP.Quantity import Quantity_TOC_sRGB
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopoDS import TopoDS_Iterator
+
+    styles = step_styles(doc) if doc is not None else None
+    groups = {body: i + 1 for i, body in enumerate(body_indices)}
+    body = 0
+    pending = [(shape, None, 0)]
     while pending:
-        item, color = pending.pop()
-        key = styles.FindIndex(item)
+        item, color, group = pending.pop()
+        if item.ShapeType() == TopAbs_SOLID:
+            group = groups.get(body, 0)
+            body += 1
+        key = styles.FindIndex(item) if styles is not None else 0
         if key and styles.FindFromIndex(key).IsSetColorSurf():
             rgb = styles.FindFromIndex(key).GetColorSurf().Values(Quantity_TOC_sRGB)
-            color = (*[round(max(0, min(1, c)) * 255) for c in rgb], 1)
+            color = tuple(round(max(0, min(1, c)) * 255) for c in rgb)
         if item.ShapeType() == TopAbs_FACE:
-            if color is not None:
-                colors[index.Add(item)] = color
+            # The low bit marks a source color. Bits 1..7 select the override.
+            yield item, (*(color or (0, 0, 0)), (group << 1) | int(color is not None))
             continue
         children = TopoDS_Iterator(item)
+        branch = []
         while children.More():
-            pending.append((children.Value(), color))
+            branch.append((children.Value(), color, group))
             children.Next()
-    return index, colors
+        pending.extend(reversed(branch))
 
 
-def write_faces(shape, mesh_fd, count, doc=None):
+def write_faces(shape, mesh_fd, count, doc=None, body_indices=()):
     """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
     import numpy as np
     from OCP.RWMesh import RWMesh_FaceIterator
 
-    # The optional color plane follows the contiguous XYZ data. Each record
-    # stores sRGB and a presence flag so black differs from an unstyled face.
-    os.ftruncate(mesh_fd, count * (40 if doc is not None else 36))
+    attributes = face_styles(shape, doc, body_indices) if doc is not None or body_indices else None
+    os.ftruncate(mesh_fd, count * (40 if attributes is not None else 36))
     with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
         triangles = np.ndarray((count, 3, 3), dtype="<f4", buffer=storage)
-        if doc is not None:
-            index, colors = step_face_colors(doc, shape)
+        if attributes is not None:
             styles = np.ndarray((count, 4), dtype=np.uint8, buffer=storage, offset=count * 36)
         offset = 0
         faces = RWMesh_FaceIterator(shape)
         while faces.More():
-            if doc is not None:
-                color = colors.get(index.FindIndex(faces.Face()), (0, 0, 0, 0))
-                styles[offset:offset + faces.NbTriangles()] = color
+            if attributes is not None:
+                face, style = next(attributes)
+                if not face.IsSame(faces.Face()):
+                    raise ValueError("mesh faces differ from the style traversal")
+                styles[offset:offset + faces.NbTriangles()] = style
             nodes = np.fromiter(
                 (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper() + 1)),
                 dtype=(np.float32, 3), count=faces.NbNodes())
@@ -493,11 +502,13 @@ def write_faces(shape, mesh_fd, count, doc=None):
                 triangles[offset:offset + len(ids)] = nodes[ids]
                 offset += len(ids)
             faces.Next()
+        if attributes is not None and next(attributes, None) is not None:
+            raise ValueError("missing styled mesh face")
         del triangles
     return offset
 
 
-def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False):
+def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=()):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
@@ -576,7 +587,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             if expected == 0:
                 verdict(fd, "empty", "no_triangles", load_fails=fails)
                 return EXIT_EMPTY
-            triangles = write_faces(shape, mesh_fd, expected, doc)
+            triangles = write_faces(shape, mesh_fd, expected, doc, body_indices)
             if triangles != expected:
                 verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
                 return EXIT_UNREADABLE
@@ -943,12 +954,18 @@ def main():
     ap.add_argument("--quality", choices=sorted(QUALITY), default="standard")
     ap.add_argument("--measure", default="")
     ap.add_argument("--source-colors", action="store_true")
+    ap.add_argument("--body-indices", type=json.loads, default=[])
     args = parse_output(ap, sys.argv[1:])
+    if (not isinstance(args.body_indices, list) or len(args.body_indices) > 127
+            or any(type(i) is not int or i < 0 for i in args.body_indices)
+            or len(set(args.body_indices)) != len(args.body_indices)
+            or (args.body_indices and args.mesh_fd is None)):
+        ap.error("invalid solid index list")
     if args.source_colors and (args.format != "step" or args.mesh_fd is None):
         ap.error("source colors require a STEP preview")
     fd = os.dup(1)
     os.dup2(2, 1)
-    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors)
+    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors, args.body_indices)
 
 
 if __name__ == "__main__":

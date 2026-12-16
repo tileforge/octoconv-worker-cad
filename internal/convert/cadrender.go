@@ -20,7 +20,7 @@ type cadRenderSource struct {
 	path string // Standalone renderer and filesystem denial preflight.
 }
 
-func validateRenderMesh(mesh *os.File, triangles int, sourceColors bool) (stlBounds, error) {
+func validateRenderMesh(mesh *os.File, triangles int, withStyles bool) (stlBounds, error) {
 	const stride = 3 * 3 * 4
 	if triangles > CADMaxRenderTriangles {
 		return stlBounds{}, fmt.Errorf("cad: %w: %d render triangles", ErrCADTooComplex, triangles)
@@ -33,9 +33,9 @@ func validateRenderMesh(mesh *os.File, triangles int, sourceColors bool) (stlBou
 		return stlBounds{}, fmt.Errorf("cad: stat preview mesh: %w", err)
 	}
 	// With source colors the XYZ plane is followed by one sRGB triplet and
-	// a presence byte per triangle. The vertex scanner only reads XYZ.
+	// a style byte per triangle. The vertex scanner only reads XYZ.
 	size := int64(triangles) * stride
-	if sourceColors {
+	if withStyles {
 		size += int64(triangles) * 4
 	}
 	if triangles < 1 || stat.Size() != size {
@@ -111,7 +111,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return err
 	}
 	triangles := verdict.Triangles
-	meshBounds, err := validateRenderMesh(mesh, triangles, o.Color == CADColorSource)
+	meshBounds, err := validateRenderMesh(mesh, triangles, o.Color == CADColorSource || len(o.BodySurfaces) > 0)
 	if err != nil {
 		return err
 	}
@@ -122,6 +122,11 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 	if draft.Triangles != triangles {
 		return fmt.Errorf("cad: %w: the measurements count %d triangles, the mesh holds %d", ErrCADMeasurementsInvalid, draft.Triangles, triangles)
+	}
+	for _, surface := range o.BodySurfaces {
+		if surface.Body >= len(draft.Bodies) {
+			return fmt.Errorf("cad: body %d is outside the model's %d solids", surface.Body, len(draft.Bodies))
+		}
 	}
 	if cadZeroExtent(draft.BBox) {
 		return fmt.Errorf("cad: %w: the model has no extent", ErrCADEmptyResult)
@@ -208,6 +213,13 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 		"--material", o.Material,
 		"--color", o.Color,
 		"--finish", o.Finish,
+	}
+	if len(o.BodySurfaces) > 0 {
+		raw, err := json.Marshal(o.BodySurfaces)
+		if err != nil {
+			return cadCamera{}, fmt.Errorf("cad: encode body surfaces: %w", err)
+		}
+		args = append(args, "--body-surfaces", string(raw))
 	}
 	// A frame that gets dimension labels will be encoded again in Go.
 	if *o.Dimensions {

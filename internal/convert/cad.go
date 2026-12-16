@@ -259,8 +259,19 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 	}
 	x.files = []*os.File{mesh}
 	args := []string{"--format", format, "--quality", opts.Quality}
-	if opts.Color == CADColorSource {
+	if opts.usesSourceColors() {
 		args = append(args, "--source-colors")
+	}
+	if len(opts.BodySurfaces) > 0 {
+		indices := make([]int, len(opts.BodySurfaces))
+		for i, s := range opts.BodySurfaces {
+			indices[i] = s.Body
+		}
+		raw, err := json.Marshal(indices)
+		if err != nil {
+			return cadVerdict{}, fmt.Errorf("cad: index body surfaces: %w", err)
+		}
+		args = append(args, "--body-indices", string(raw))
 	}
 	if format == "stl" {
 		args = []string{"stats"}
