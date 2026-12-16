@@ -24,11 +24,9 @@ func cadEncodeDimensions(img image.Image) ([]byte, error) {
 	if !rgba.Opaque() {
 		channels, colorType = 4, 6 // PNG truecolor with alpha
 	}
-	// Limit the longer match search to previews up to the default size.
-	level := zlib.BestCompression
-	if max(w, h) > CADDefaultRenderSize {
-		level = 8
-	}
+	// Level 9 spends most of its time searching long match chains in flat
+	// backgrounds and labels. Level 8 keeps the same lossless row layout.
+	const level = 8
 	var data bytes.Buffer
 	zw, err := zlib.NewWriterLevel(&data, level)
 	if err != nil {

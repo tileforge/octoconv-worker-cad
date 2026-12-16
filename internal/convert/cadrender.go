@@ -16,8 +16,9 @@ import (
 const cadMeasureDraftName = "measure.json"
 
 type cadRenderSource struct {
-	mesh *os.File
-	path string // Standalone renderer and filesystem denial preflight.
+	preflightCache string // Set only for the embedded startup fixture.
+	mesh           *os.File
+	path           string // Standalone renderer and filesystem denial preflight.
 }
 
 func validateRenderMesh(mesh *os.File, triangles int, sourceColors bool) (stlBounds, error) {
@@ -196,6 +197,16 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	x, err := c.cadStage(jobDir, cadRenderReadOnly, cadRenderEngines)
 	if err != nil {
 		return cadCamera{}, err
+	}
+	cache := source.preflightCache
+	if cache == "" && c.shaders != nil {
+		cache = c.shaders.install(jobDir)
+		if cache != "" {
+			defer os.RemoveAll(cache)
+		}
+	}
+	if cache != "" {
+		x.env = append(x.env, "MESA_DISK_CACHE_SINGLE_FILE=1", "MESA_SHADER_CACHE_DIR="+cache)
 	}
 	timeout := c.renderTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
