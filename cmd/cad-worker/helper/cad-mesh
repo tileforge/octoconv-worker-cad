@@ -453,33 +453,11 @@ def write_faces(shape, mesh_fd, count):
     return offset
 
 
-def triangulate(shape, diag, quality, fmt, max_triangles):
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
-    from OCP.BRepTools import BRepTools
-    from OCP.IMeshData import IMeshData_Status
-
-    def attempt(level):
-        linear, angular = QUALITY[level]
-        mesher = BRepMesh_IncrementalMesh(shape, linear * diag, False, angular, False)
-        return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
-
-    result = attempt(quality)
-    done, flags, (faces, meshed, count) = result
-    # Some valid STEP faces fail at the requested deflection. Only retry
-    # a partial mesh with the generic failure flag, never a wire error,
-    # interruption or an already over-budget mesh.
-    finer = {"draft": "standard", "standard": "fine"}.get(quality)
-    if (fmt == "step" and finer and done and 0 < meshed < faces
-            and flags & mesh_failure_mask() == IMeshData_Status.IMeshData_Failure.value
-            and (max_triangles is None or count <= max_triangles)):
-        BRepTools.Clean_s(shape)
-        return attempt(finer)
-    return result
-
-
 def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
+    from OCP.IMeshData import IMeshData_Status
     from OCP.Interface import Interface_Static
     from OCP.STEPControl import STEPControl_Reader
     from OCP.StlAPI import StlAPI_Writer
@@ -514,7 +492,24 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
         if fmt == "iges":
             shape = sew_closed_iges(shape)
 
-        done, flags, (faces, meshed, expected) = triangulate(shape, diag, quality, fmt, max_triangles)
+        def attempt(level):
+            linear, angular = QUALITY[level]
+            mesher = BRepMesh_IncrementalMesh(shape, linear * diag, False, angular, False)
+            return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
+
+        done, flags, (faces, meshed, expected) = attempt(quality)
+        # Some valid STEP faces fail at the requested deflection. Only retry
+        # a partial mesh on generic failure, never a wire error, interruption
+        # or an already over-budget mesh.
+        finer = {"draft": "standard", "standard": "fine"}.get(quality)
+        if (fmt == "step" and finer and done and 0 < meshed < faces
+                and flags & mesh_failure_mask() == IMeshData_Status.IMeshData_Failure.value
+                and (max_triangles is None or expected <= max_triangles)):
+            from OCP.BRepTools import BRepTools
+
+            BRepTools.Clean_s(shape)
+            done, flags, (faces, meshed, expected) = attempt(finer)
+
         if meshed == 0:
             verdict(fd, "empty", "no_triangles", load_fails=fails)
             return EXIT_EMPTY
