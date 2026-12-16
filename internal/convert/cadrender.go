@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,10 +12,31 @@ import (
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 )
 
-const (
-	cadMeasureDraftName = "measure.json"
-	cadMeshSTLName      = "mesh.stl"
-)
+const cadMeasureDraftName = "measure.json"
+
+type cadRenderSource struct {
+	mesh *os.File
+	path string // Standalone renderer and filesystem denial preflight.
+}
+
+func validateRenderMesh(mesh *os.File, triangles int) (stlBounds, error) {
+	const stride = 3 * 3 * 4
+	if triangles > CADMaxRenderTriangles {
+		return stlBounds{}, fmt.Errorf("cad: %w: %d render triangles", ErrCADTooComplex, triangles)
+	}
+	if err := sealRenderMesh(mesh); err != nil {
+		return stlBounds{}, fmt.Errorf("cad: seal preview mesh: %w", err)
+	}
+	stat, err := mesh.Stat()
+	if err != nil {
+		return stlBounds{}, fmt.Errorf("cad: stat preview mesh: %w", err)
+	}
+	if triangles < 1 || stat.Size() != int64(triangles)*stride {
+		return stlBounds{}, fmt.Errorf("cad: %w: %d mesh bytes for %d triangles", ErrCADEmptyResult, stat.Size(), triangles)
+	}
+	_, bounds, err := scanTriangles(io.NewSectionReader(mesh, 0, stat.Size()), int64(triangles), stride, 0)
+	return bounds, err
+}
 
 type CADRenderConverter struct{ CADConverter }
 
@@ -57,9 +79,6 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	jobDir := filepath.Dir(outPath)
-	if filepath.Clean(inPath) == filepath.Join(jobDir, cadMeshSTLName) {
-		return fmt.Errorf("cad: the input %s is the mesh path of its own job", inPath)
-	}
 	draftPath := filepath.Join(jobDir, cadMeasureDraftName)
 	sidecar := CADMeasurementsPath(outPath)
 	defer func() {
@@ -68,30 +87,25 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		}
 	}()
 
-	renderInput := filepath.Join(jobDir, cadMeshSTLName)
-	var verdict cadVerdict
-	if format == "stl" {
-		st.enter(cadStageMesh)
-		verdict, err = c.statsStage(ctx, jobDir, inPath, renderInput, draftPath)
-		if err != nil {
-			return err
-		}
-	} else {
+	if format != "stl" {
 		st.enter(cadStageGuard)
 		if _, err := c.guardStage(ctx, jobDir, format, inPath); err != nil {
 			return err
 		}
-		st.enter(cadStageMesh)
-		verdict, err = c.meshStage(ctx, jobDir, format, inPath, renderInput, o.Quality, draftPath)
-		if err != nil {
-			return err
-		}
 	}
-	triangles, meshBounds, err := judgeBinarySTL(renderInput)
+	st.enter(cadStageMesh)
+	mesh, err := newRenderMesh(jobDir)
 	if err != nil {
-		return fmt.Errorf("cad: %w", err)
+		return fmt.Errorf("cad: create preview mesh: %w", err)
 	}
-	if err := requireSTLMatchesVerdict(triangles, verdict); err != nil {
+	defer mesh.Close()
+	verdict, err := c.previewMeshStage(ctx, jobDir, format, inPath, o.Quality, draftPath, mesh)
+	if err != nil {
+		return err
+	}
+	triangles := verdict.Triangles
+	meshBounds, err := validateRenderMesh(mesh, triangles)
+	if err != nil {
 		return err
 	}
 
@@ -102,9 +116,6 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	if draft.Triangles != triangles {
 		return fmt.Errorf("cad: %w: the measurements count %d triangles, the mesh holds %d", ErrCADMeasurementsInvalid, draft.Triangles, triangles)
 	}
-	if triangles > CADMaxRenderTriangles {
-		return fmt.Errorf("cad: %w: %d triangles against a cap of %d", ErrCADTooComplex, triangles, CADMaxRenderTriangles)
-	}
 	if cadZeroExtent(draft.BBox) {
 		return fmt.Errorf("cad: %w: the model has no extent", ErrCADEmptyResult)
 	}
@@ -114,7 +125,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageRender)
-	if err := c.renderStage(ctx, jobDir, renderInput, outPath, o); err != nil {
+	if err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o); err != nil {
 		return err
 	}
 
@@ -166,7 +177,7 @@ func cadZeroExtent(b measurements.BBox) bool {
 	return true
 }
 
-func (c CADRenderConverter) renderStage(ctx context.Context, jobDir, inPath, outPath string, o CADOpts) error {
+func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, source cadRenderSource, outPath string, o CADOpts) error {
 	x, err := c.cadStage(jobDir, cadRenderReadOnly, cadRenderEngines)
 	if err != nil {
 		return err
@@ -174,7 +185,7 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir, inPath, out
 	timeout := c.renderTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-render",
+	args := []string{
 		"--view", o.View,
 		"--size", strconv.Itoa(*o.Size),
 		"--background", o.Background,
@@ -182,7 +193,15 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir, inPath, out
 		"--material", o.Material,
 		"--color", o.Color,
 		"--finish", o.Finish,
-		inPath, outPath)
+	}
+	if source.mesh != nil {
+		x.files = []*os.File{source.mesh}
+		args = append(args, "--mesh-fd", "3")
+	} else {
+		args = append(args, source.path)
+	}
+	args = append(args, outPath)
+	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-render", args...)
 	v, err := classifyCADStage(cadStageRender, ctx, stageCtx, timeout, out, cpu, err)
 	if err != nil {
 		return err

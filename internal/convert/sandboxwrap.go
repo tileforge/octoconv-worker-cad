@@ -113,6 +113,7 @@ func newEngineSandbox(helper []string) *engineSandbox {
 // pdfinfo AND pdftoppm AND pdftotext -- share one spec instead of rebuilding
 // it, argument by argument, at each site.
 type engineExec struct {
+	files   []*os.File // Explicit job-local descriptors, inherited starting at fd 3.
 	sandbox *engineSandbox
 	spec    []string
 	// env is the environment the ENGINE gets. nil (every class before this
@@ -284,7 +285,7 @@ func (e engineExec) run(ctx context.Context, name string, args ...string) ([]byt
 	if e.env == nil {
 		out, err = runCommandAs(ctx, name, cmdName, cmdArgs...)
 	} else {
-		out, _, err = runCommandCore(ctx, 0, e.env, name, cmdName, cmdArgs...)
+		out, _, err = runCommandCore(ctx, 0, e.env, e.files, name, cmdName, cmdArgs...)
 	}
 	return out, e.sandboxFault(err)
 }
@@ -310,6 +311,6 @@ func (e engineExec) runBounded(ctx context.Context, limit int, name string, args
 	if err != nil {
 		return nil, engineCPU{}, err
 	}
-	out, cpu, err := runCommandCore(ctx, limit, e.env, name, cmdName, cmdArgs...)
+	out, cpu, err := runCommandCore(ctx, limit, e.env, e.files, name, cmdName, cmdArgs...)
 	return out, cpu, e.sandboxFault(err)
 }

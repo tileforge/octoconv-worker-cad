@@ -44,7 +44,7 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 				t.Fatal(err)
 			}
 			output := filepath.Join(dir, "out.png")
-			if err := (CADRenderConverter{}).renderStage(t.Context(), dir, "mesh.stl", output, opts.Resolved()); err != nil {
+			if err := (CADRenderConverter{}).renderStage(t.Context(), dir, cadRenderSource{path: "mesh.stl"}, output, opts.Resolved()); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(output)
