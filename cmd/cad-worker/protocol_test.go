@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/convert"
+	"github.com/tileforge/octoconv-worker-cad/schema"
 )
 
 func TestProtocolDialReadsCadVariables(t *testing.T) {
@@ -700,6 +701,9 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 		version                   int
 		raw, wantOutput, errorKey string
 	}{
+		{"automatic view", "cad", "step", 3, `{"view":"auto"}`, `{"view":"auto"}`, ""},
+		{"v2 has no auto view", "cad", "step", 2, `{"view":"auto"}`, "", "view"},
+		{"unknown model version", "cad", "step", 4, custom, "", "version"},
 		{"surface and render options", "cad", "step", 2, custom, custom, ""},
 		{"STL realistic", "cad", "stl", 2, `{"render_mode":"realistic"}`, `{"render_mode":"realistic"}`, ""},
 		{"legacy surface", "cad", "step", 2, `{"material":"steel"}`, `{"material":"steel"}`, ""},
@@ -774,5 +778,41 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 				t.Fatal("assignment produced neither artifact nor failure")
 			}
 		})
+	}
+}
+
+func TestCADRenderManifestCompatibility(t *testing.T) {
+	raw, err := os.ReadFile("../../schema/manifest-cad-render.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"version": 3`) {
+		t.Error("extended preview options need a distinct capability version")
+	}
+	for _, change := range [][2]string{{`"auto"`, `"unsupported"`}, {`"version": 3`, `"version": 4`}} {
+		bad := strings.Replace(string(raw), change[0], change[1], 1)
+		if _, err := manifestOperation([]byte(bad)); err == nil {
+			t.Errorf("accepted a model manifest with %s", change[1])
+		}
+	}
+}
+
+func TestCADHelloAnnouncesOnlyTheBundledModelContract(t *testing.T) {
+	for _, digest := range []string{schema.ModelRenderDigest(), strings.Repeat("a", 64)} {
+		c := protocolTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var msg helloRequestJSON
+			if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+				t.Error(err)
+			}
+			got, ok := msg.Extensions["cad_render_manifest_sha256"]
+			if msg.ProtocolVersion != 2 || msg.ManifestSHA256 != digest || ok != (digest == schema.ModelRenderDigest()) || (ok && got != digest) {
+				t.Errorf("unexpected HELLO %+v", msg)
+			}
+			_, _ = io.WriteString(w, `{"session_id":"sess","session_token":"token"}`)
+		}), nil)
+		c.manifestSHA = digest
+		if _, err := c.hello(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

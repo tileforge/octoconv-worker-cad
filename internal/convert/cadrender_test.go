@@ -44,8 +44,44 @@ func TestRenderStageRequiresProjectionForDimensions(t *testing.T) {
 			if tt.reject && !errors.Is(err, ErrCADRenderRejected) || !tt.reject && err != nil {
 				t.Fatalf("renderStage error = %v, want rejection = %t", err, tt.reject)
 			}
-			if !tt.reject && tt.dimensions && p != (cadProjection{{0, 1, 0, 0.45}, {1, 0, 0, 0.5}}) {
+			if !tt.reject && tt.dimensions && p.projection != (cadProjection{{0, 1, 0, 0.45}, {1, 0, 0, 0.5}}) {
 				t.Fatalf("renderer projection changed to %v", p)
+			}
+		})
+	}
+}
+
+func TestRenderStageChecksSelectedView(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		request, reported string
+		reject            bool
+	}{
+		{"auto", "top", false},
+		{"auto", "iso", false},
+		{"auto", "auto", true},
+		{"auto", "diagonal", true},
+		{"auto", "", true},
+		{"front", "top", true},
+	} {
+		t.Run(tc.request+"-"+tc.reported, func(t *testing.T) {
+			verdict := `CADVERDICT {"stage":"render","verdict":"ok","view":"` + tc.reported + `","size":1280,"background":"opaque","projection":[[1,0,0,0.5],[0,1,0,0.5]]}`
+			script := "#!/bin/sh\nprintf '%s\\n' '" + verdict + "'\n"
+			if err := os.WriteFile(filepath.Join(dir, "cad-render"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			o, err := ParseCADOpts([]byte(`{"view":"` + tc.request + `"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := (CADRenderConverter{}).renderStage(t.Context(), dir, cadRenderSource{path: "mesh.stl"}, filepath.Join(dir, "out.png"), o.Resolved())
+			if tc.reject {
+				if !errors.Is(err, ErrCADRenderRejected) {
+					t.Fatalf("expected rejection, got %v", err)
+				}
+			} else if err != nil || result.view != tc.reported {
+				t.Fatalf("camera %+v, error %v", result, err)
 			}
 		})
 	}
