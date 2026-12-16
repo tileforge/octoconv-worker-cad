@@ -196,7 +196,7 @@ func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaqueP
 	w, h := b.Dx(), b.Dy()
 	x0, y0, x1, y1 := w, h, -1, -1
 	transparentPx, ring := 0, 0
-	nrgba, _ := img.(*image.NRGBA)
+	_, straightAlpha := img.(*image.NRGBA)
 	var rows, white []byte
 	var stride, base int
 	switch p := img.(type) {
@@ -210,8 +210,11 @@ func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaqueP
 	}
 	for y := 0; y < h; y++ {
 		edgeRow := y == 0 || y == h-1
-		if white != nil {
-			if o := base + y*stride; bytes.Equal(rows[o:o+4*w], white) {
+		var row []byte
+		if rows != nil {
+			o := base + y*stride
+			row = rows[o : o+4*w]
+			if bytes.Equal(row, white) {
 				opaquePx += w
 				if edgeRow {
 					ring += w
@@ -224,9 +227,11 @@ func cadMeasure(img image.Image, f *CADPixelFacts, profile *cadProfile) (opaqueP
 		left, right, previousSurface := w, 0, surfacePx
 		for x := 0; x < w; x++ {
 			var r, g, bl, a uint8
-			if nrgba != nil {
-				i := nrgba.PixOffset(b.Min.X+x, b.Min.Y+y)
-				r, g, bl, a = nrgba.Pix[i], nrgba.Pix[i+1], nrgba.Pix[i+2], nrgba.Pix[i+3]
+			// Opaque RGBA pixels already have straight RGB. Use the standard
+			// conversion for premultiplied translucent pixels and other formats.
+			if row != nil && (straightAlpha || row[4*x+3] == 255) {
+				i := 4 * x
+				r, g, bl, a = row[i], row[i+1], row[i+2], row[i+3]
 			} else {
 				c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
 				r, g, bl, a = c.R, c.G, c.B, c.A

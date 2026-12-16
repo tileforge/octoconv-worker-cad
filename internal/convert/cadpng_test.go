@@ -111,3 +111,30 @@ func TestDimensionPNGPreservesAlphaAtMaximumSize(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkCADEncodeDimensions(b *testing.B) {
+	const size = CADDefaultRenderSize
+	src := image.NewRGBA(image.Rect(0, 0, size, size))
+	for y := 260; y < 1020; y++ {
+		for x := 80; x < 1200; x++ {
+			shade := uint8(80 + (x-80)/8)
+			src.SetRGBA(x, y, color.RGBA{R: shade, G: shade + 4, B: shade + 7, A: 255})
+		}
+	}
+	bounds := stlBounds{Max: [3]float64{64, 128, 40}}
+	doc := measurements.Document{BBox: measurements.BBox{Min: bounds.Min[:], Max: bounds.Max[:]}, Unit: measurements.UnitMM}
+	opts := CADOpts{Size: new(size), Background: CADBackgroundOpq, View: CADViewIso}
+	frame, err := cadDimensionImage(src, bounds, doc, opts, 1, testProjection(bounds, opts.View))
+	if err != nil {
+		b.Fatal(err)
+	}
+	var encoded []byte
+	b.ReportAllocs()
+	for b.Loop() {
+		encoded, err = cadEncodeDimensions(frame)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(len(encoded)), "bytes/PNG")
+}
