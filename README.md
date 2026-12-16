@@ -22,8 +22,10 @@ An explicit mode takes precedence. If you omit it, specifying any material, colo
 | --- | --- | --- |
 | `render_mode` | `technical`, `realistic` | `technical` unless a surface option is present |
 | `material` | `steel`, `aluminum`, `copper` | `steel` |
-| `color` | `natural`, `blue`, `black` | `natural` |
+| `color` | `natural`, `blue`, `black`, `source` (STEP only) | `natural` |
 | `finish` | `bare`, `polished`, `anodized`, `matte_powder_coat` | `bare` |
+
+For STEP previews, `{"color":"source"}` reads embedded surface colors with XCAF. The sealed mesh carries one sRGB triplet and a presence byte per triangle. VTK uses the specified material and finish for lighting and the natural tint for uncolored faces. Source alpha is ignored. The default `natural` skips XCAF.
 
 For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives aluminum a blue metallic finish with fine directional grain. Set `finish` to `matte_powder_coat` for a diffuse blue coating. Natural powder coat is neutral gray. An edge-on sheet gets a thin profile when it projects to less than one pixel.
 
