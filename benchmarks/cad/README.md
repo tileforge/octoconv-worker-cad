@@ -39,3 +39,10 @@ python3 /benchmarks/cad/run.py /models --tool /cadbench --mode technical --outpu
 ```
 
 To repeat the baseline, copy the same runner sources into a checkout of `be62072` and use that checkout's worker and helper binaries. The runner invokes the production converter directly. Errors appear in the JSON lines and are excluded from latency comparisons.
+
+## STEP regression check
+
+The recorded results predate the retry for partial STEP meshes. With the verified
+corpus and current helpers mounted as above, run
+`python3 /benchmarks/cad/check_mesh.py /models` to check that the standard
+preview of 033.step yields a complete mesh and respects its triangle limit.

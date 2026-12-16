@@ -194,7 +194,9 @@ func requireCADDenied(stage string, err error) error {
 	return nil
 }
 
-func CADPreflight(ctx context.Context, c CADConverter) error {
+// CADPreflight validates the model sandbox and primes the renderer before
+// the converter is registered. No cache is populated by user requests.
+func CADPreflight(ctx context.Context, c *CADConverter) error {
 	if !c.Sandbox.confines() {
 		return nil
 	}
@@ -256,7 +258,8 @@ func CADPreflight(ctx context.Context, c CADConverter) error {
 	if err := requireCADInchMeasurements(draftPath); err != nil {
 		return err
 	}
-	if err := cadPreflightRender(ctx, CADRenderConverter{c}, w, outInside); err != nil {
+	cache := filepath.Join(w.jobDir, ".preflight-shaders")
+	if err := cadPreflightRender(ctx, CADRenderConverter{*c}, w, outInside, cache); err != nil {
 		return err
 	}
 
@@ -276,7 +279,11 @@ func CADPreflight(ctx context.Context, c CADConverter) error {
 	if err := requireDenied(meshErr, outOutside, nil); err != nil {
 		return fmt.Errorf("the cad mesh stage read a file outside the job directory: %w", err)
 	}
-	return cadPreflightRenderDenied(ctx, CADRenderConverter{c}, w, outInside)
+	if err := cadPreflightRenderDenied(ctx, CADRenderConverter{*c}, w, outInside); err != nil {
+		return err
+	}
+	c.shaders = readCADShaderSeed(cache)
+	return nil
 }
 
 func requireCADInchMeasurements(draftPath string) error {
@@ -313,7 +320,7 @@ func requireCADInchMeasurements(draftPath string) error {
 	return nil
 }
 
-func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWorkspace, stl string) error {
+func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWorkspace, stl, cache string) error {
 	mesh, err := newRenderMesh(w.jobDir)
 	if err != nil {
 		return err
@@ -326,23 +333,32 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 	if _, err := validateRenderMesh(mesh, verdict.Triangles); err != nil {
 		return err
 	}
-	size := cadPreflightFrame
-	for _, background := range []string{CADBackgroundOpq, CADBackgroundTr} {
-		path := filepath.Join(w.jobDir, "preflight-"+background+".png")
-		o := CADOpts{Size: &size, Background: background}.Resolved()
-		if _, err := r.renderStage(ctx, w.jobDir, cadRenderSource{mesh: mesh}, path, o); err != nil {
-			return fmt.Errorf("the cad render stage cannot render a file inside the job directory (%s) under its sandbox: %w", background, err)
+	// llvmpipe specialises shaders for the framebuffer. Warm the default
+	// size, including the texture variant used by anodized surfaces.
+	for _, opts := range []CADOpts{
+		{Background: CADBackgroundOpq},
+		{Background: CADBackgroundTr, Size: new(cadPreflightFrame)},
+		{RenderMode: "realistic"},
+		{RenderMode: "realistic", Material: "aluminum", Finish: "anodized"},
+	} {
+		o := opts.Resolved()
+		name := o.RenderMode + "-" + o.Finish + "-" + o.Background
+		path := filepath.Join(w.jobDir, "preflight-"+name+".png")
+		source := cadRenderSource{mesh: mesh, preflightCache: cache}
+		if _, err := r.renderStage(ctx, w.jobDir, source, path, o); err != nil {
+			return fmt.Errorf("the cad render stage cannot render the %s fixture under its sandbox: %w", name, err)
 		}
 		f, err := os.Open(path)
 		if err != nil {
-			return fmt.Errorf("the cad render stage left no %s image inside the job directory: %w", background, err)
+			return fmt.Errorf("the cad render stage left no %s image inside the job directory: %w", name, err)
 		}
-		_, err = JudgeCADPNG(f, size, background)
+		_, err = JudgeCADPNG(f, *o.Size, o.Background)
 		f.Close()
 		if err != nil {
-			return fmt.Errorf("the pixel judge rejects the %s frame the cad render stage drew inside the job directory: %w", background, err)
+			return fmt.Errorf("the pixel judge rejects the %s frame the cad render stage drew inside the job directory: %w", name, err)
 		}
 	}
+	size := cadPreflightFrame
 	var blank bytes.Buffer
 	if err := png.Encode(&blank, image.NewNRGBA(image.Rect(0, 0, size, size))); err != nil {
 		return fmt.Errorf("cad preflight: build the blank frame: %w", err)

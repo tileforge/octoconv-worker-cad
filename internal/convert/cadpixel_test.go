@@ -176,3 +176,32 @@ func TestJudgeCADPNGFoldedSheet(t *testing.T) {
 		}
 	}
 }
+
+func TestCADMeasureMatchesColorConversion(t *testing.T) {
+	// Keep the stride and offset of a larger image, including a white margin.
+	frame := image.NewRGBA(image.Rect(0, 0, 301, 280)).SubImage(image.Rect(7, 9, 277, 275)).(*image.RGBA)
+	draw.Draw(frame, frame.Bounds(), image.White, image.Point{}, draw.Src)
+	for y := 10; y < 270; y++ {
+		for a := 0; a < 256; a++ {
+			frame.SetRGBA(a+12, y, color.RGBA{R: uint8(a), G: uint8(a * y / 270), B: uint8(a / 3), A: uint8(a)})
+		}
+	}
+	type generic struct{ image.Image }
+	var direct, reference CADPixelFacts
+	opaque, surface := cadMeasure(frame, &direct, nil)
+	wantOpaque, wantSurface := cadMeasure(generic{frame}, &reference, nil)
+	if direct != reference || opaque != wantOpaque || surface != wantSurface {
+		t.Fatalf("direct scan %v (%d/%d), generic scan %v (%d/%d)", direct, opaque, surface, reference, wantOpaque, wantSurface)
+	}
+}
+
+func BenchmarkCADMeasureOpaque(b *testing.B) {
+	const size = CADDefaultRenderSize
+	frame := image.NewRGBA(image.Rect(0, 0, size, size))
+	draw.Draw(frame, frame.Bounds(), image.White, image.Point{}, draw.Src)
+	draw.Draw(frame, image.Rect(93, 93, size-93, size-93), image.Black, image.Point{}, draw.Src)
+	b.ReportAllocs()
+	for b.Loop() {
+		cadMeasure(frame, &CADPixelFacts{}, nil)
+	}
+}
