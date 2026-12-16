@@ -385,6 +385,7 @@ def render(fd, args):
     if transparent and sample_edges:
         restore_edge_colors(grab.GetOutput())
     writer = vtkPNGWriter()
+    writer.SetCompressionLevel(args.compression)
     writer.SetFileName(args.dst)
     writer.SetInputData(grab.GetOutput())
     writer.Write()
@@ -416,6 +417,7 @@ def main():
     ap.add_argument("--material", choices=sorted(METALS))
     ap.add_argument("--color", choices=("natural", *COLORS))
     ap.add_argument("--finish", choices=sorted(FINISHES))
+    ap.add_argument("--compression", type=int, default=9, choices=range(10))
     ap.add_argument("--mesh-fd", type=int)
     ap.add_argument("src", nargs="?")
     ap.add_argument("dst")
