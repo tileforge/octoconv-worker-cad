@@ -14,6 +14,8 @@ For PNG jobs the Linux worker shares a private, sealed memory buffer between the
 
 Version 2 of `octoconv.render.cad` accepts a single surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
 
+With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. VTK renders the selected view once. The result uses the same camera for the part and the dimension lines. The default remains `iso`.
+
 An explicit mode takes precedence. If you omit it, specifying any material, color or finish selects realistic rendering. Both modes support the same views, backgrounds and dimension labels.
 
 | Option | Values | Default |

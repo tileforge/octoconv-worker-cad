@@ -266,6 +266,65 @@ def shared_polydata(fd):
     return poly
 
 
+def camera_axes(view):
+    direction, up_hint = VIEWS[view]
+    direction = unit(direction)
+    up = unit(sub(up_hint, [d * dot(up_hint, direction) for d in direction]))
+    return direction, up, unit(cross([-d for d in direction], up))
+
+
+def automatic_view(poly):
+    """Estimate visible area and relief with small depth grids, before VTK draws."""
+    import numpy as np
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    # Bound work even on million-facet meshes. Sample surface area rather
+    # than vertices so densely tessellated fillets do not dominate the view.
+    budget = 32768
+    points = vtk_to_numpy(poly.GetPoints().GetData())
+    cells = vtk_to_numpy(poly.GetPolys().GetConnectivityArray()).reshape(-1, 3)
+    if len(cells) > budget:
+        cells = cells[np.linspace(0, len(cells) - 1, budget, dtype=int)]
+    bounds = np.asarray(poly.GetBounds()).reshape(3, 2)
+    spans = bounds[:, 1] - bounds[:, 0]
+    a, b, c = (points[cells].astype(float) - bounds.mean(axis=1)).transpose(1, 0, 2)
+    ab, ac = b - a, c - a
+    cumulative = np.cumsum(np.linalg.norm(np.cross(ab, ac), axis=1))
+    if not len(cumulative) or not cumulative[-1] > 0:
+        return "iso"
+    ids = np.searchsorted(cumulative, (np.arange(budget) + 0.5) * (cumulative[-1] / budget))
+    # A fixed seed keeps the camera independent of render mode and resolution.
+    u, v = np.random.default_rng(7).random((2, budget, 1))
+    u = np.sqrt(u)
+    samples = a[ids] + u * ((1 - v) * ab[ids] + v * ac[ids])
+
+    side = 48
+    best, best_score = "iso", 0.0
+    for name in VIEWS:
+        direction, up, right = camera_axes(name)
+        axes = np.array([right, up, direction])
+        span = np.max(np.abs(axes[:2]) @ spans)
+        if span <= 0:
+            continue
+        x, y, z = (samples @ axes.T).T * (side / span)
+        ix, iy = np.clip(np.array([x, y]) + side / 2, 0, side - 1).astype(int)
+        depth = np.full((side, side), -np.inf)
+        np.maximum.at(depth, (iy, ix), z)
+        visible = np.isfinite(depth)
+        # Compare neighbouring visible samples only. A raised boss or a
+        # pocket scores on the side where its depth change is visible.
+        relief = 0.0
+        for grid, mask in ((depth, visible), (depth.T, visible.T)):
+            pairs = mask[1:] & mask[:-1]
+            relief += np.minimum(1, np.abs(grid[1:][pairs] - grid[:-1][pairs])).sum()
+        # Weight coverage by projected model extent to avoid looking down
+        # a long shaft. Keep the first view for near ties, preferring iso.
+        score = (visible.sum() + 0.35 * relief) * (span / spans.max()) ** 1.5
+        if score > best_score * 1.01:
+            best, best_score = name, score
+    return best
+
+
 def render(fd, args):
     from vtkmodules.vtkCommonCore import vtkObject
     from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkPolyDataNormals
@@ -298,10 +357,9 @@ def render(fd, args):
         verdict(fd, args, "empty", "zero_extent", triangles)
         return EXIT_EXTENT
 
-    direction, up_hint = VIEWS[args.view]
-    direction = unit(direction)
-    up = unit(sub(up_hint, [d * dot(up_hint, direction) for d in direction]))
-    right = unit(cross([-d for d in direction], up))
+    if args.view == "auto":
+        args.view = automatic_view(poly)
+    direction, up, right = camera_axes(args.view)
     corners = list(itertools.product((x0, x1), (y0, y1), (z0, z1)))
     half_w = max(abs(dot(sub(c, center), right)) for c in corners)
     half_h = max(abs(dot(sub(c, center), up)) for c in corners)
@@ -433,7 +491,7 @@ def render(fd, args):
 
 def main():
     ap = Parser(prog="cad-render", add_help=False)
-    ap.add_argument("--view", default="iso", choices=sorted(VIEWS))
+    ap.add_argument("--view", default="iso", choices=["auto", *VIEWS])
     ap.add_argument("--size", type=int, default=1280)
     ap.add_argument("--background", default="opaque", choices=("opaque", "transparent"))
     ap.add_argument("--render-mode", choices=("technical", "realistic"))

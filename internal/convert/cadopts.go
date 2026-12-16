@@ -14,6 +14,7 @@ const (
 	CADMaxLayoutName     = 255
 
 	CADViewIso       = "iso"
+	CADViewAuto      = "auto"
 	CADQualityStd    = "standard"
 	CADBackgroundOpq = "opaque"
 	CADBackgroundTr  = "transparent"
@@ -21,7 +22,7 @@ const (
 
 var (
 	cadViews = map[string]bool{
-		"iso": true, "front": true, "back": true, "left": true, "right": true, "top": true, "bottom": true,
+		CADViewAuto: true, CADViewIso: true, "front": true, "back": true, "left": true, "right": true, "top": true, "bottom": true,
 	}
 	cadQualities   = map[string]bool{"draft": true, "standard": true, "fine": true}
 	cadBackgrounds = map[string]bool{"opaque": true, "transparent": true}

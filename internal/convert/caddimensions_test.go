@@ -162,6 +162,9 @@ func TestDimensionImageKeepsMarginsInEveryView(t *testing.T) {
 			},
 		}
 		for view := range cadViews {
+			if view == CADViewAuto {
+				continue // The renderer resolves auto before annotation.
+			}
 			for _, bg := range []string{CADBackgroundTr, CADBackgroundOpq} {
 				o := CADOpts{Size: new(size), Background: bg, View: view}
 				want := color.RGBA{}

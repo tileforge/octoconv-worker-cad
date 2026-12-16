@@ -126,7 +126,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageRender)
-	projection, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
+	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
 	if err != nil {
 		return err
 	}
@@ -147,7 +147,8 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		if factorErr != nil {
 			return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, factorErr)
 		}
-		annotated, err := cadDimensionImage(model, meshBounds, doc, o, factor, projection)
+		o.View = camera.view
+		annotated, err := cadDimensionImage(model, meshBounds, doc, o, factor, camera.projection)
 		if err != nil {
 			return fmt.Errorf("cad: annotate dimensions: %w", err)
 		}
@@ -179,10 +180,16 @@ func cadZeroExtent(b measurements.BBox) bool {
 	return true
 }
 
-func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, source cadRenderSource, outPath string, o CADOpts) (cadProjection, error) {
+// Annotation uses the view and projection from the same VTK camera.
+type cadCamera struct {
+	view       string
+	projection cadProjection
+}
+
+func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, source cadRenderSource, outPath string, o CADOpts) (cadCamera, error) {
 	x, err := c.cadStage(jobDir, cadRenderReadOnly, cadRenderEngines)
 	if err != nil {
-		return cadProjection{}, err
+		return cadCamera{}, err
 	}
 	timeout := c.renderTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -210,16 +217,18 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-render", args...)
 	v, err := classifyCADStage(cadStageRender, ctx, stageCtx, timeout, out, cpu, err)
 	if err != nil {
-		return cadProjection{}, err
+		return cadCamera{}, err
 	}
-	if v.View != o.View || v.Size != *o.Size || v.Background != o.Background {
-		return cadProjection{}, fmt.Errorf("cad render: %w: the renderer reported view %q size %d background %q, the request was %q %d %q",
+	validView := cadViews[v.View] && v.View != CADViewAuto && (o.View == CADViewAuto || v.View == o.View)
+	if !validView || v.Size != *o.Size || v.Background != o.Background {
+		return cadCamera{}, fmt.Errorf("cad render: %w: the renderer reported view %q size %d background %q, the request was %q %d %q",
 			ErrCADRenderRejected, v.View, v.Size, v.Background, o.View, *o.Size, o.Background)
 	}
-	if !*o.Dimensions {
-		return cadProjection{}, nil
+	camera := cadCamera{view: v.View}
+	if *o.Dimensions {
+		camera.projection, err = parseCADProjection(v.Projection)
 	}
-	return parseCADProjection(v.Projection)
+	return camera, err
 }
 
 // Each VTK row maps (X, Y, Z) offsets from the mesh center and a constant
