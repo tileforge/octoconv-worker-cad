@@ -12,6 +12,14 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. STL inputs use their existing triangles. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
 
+During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic and anodized previews. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
+
+To check the cache in the Linux model image, build the test binary with
+`CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -tags cadintegration -o shader.test ./internal/convert`
+(adjust GOARCH to the image), mount it read-only and run
+`/shader.test -test.run '^TestCADShaderPreflight$' -test.v` as the worker user with Landlock enabled.
+This compares cold and warm PNGs in fresh job directories. The one-shot corpus runner skips worker startup and measures cold rendering.
+
 Version 2 of `octoconv.render.cad` accepts a single surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
 
 An explicit mode takes precedence. If you omit it, specifying any material, color or finish selects realistic rendering. Both modes support the same views, backgrounds and dimension labels.
