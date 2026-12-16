@@ -20,7 +20,7 @@ while [ "$#" -gt 2 ]; do
   shift 2
 done
 printf '%s %s %s %s' "$mode" "$material" "$color" "$finish" > "$2"
-printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1280,"background":"opaque"}'
+printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1280,"background":"opaque","projection":[[1,0,0,0.5],[0,0,-1,0.5]]}'
 `
 	if err := os.WriteFile(filepath.Join(dir, "cad-render"), []byte(renderer), 0o700); err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 				t.Fatal(err)
 			}
 			output := filepath.Join(dir, "out.png")
-			if err := (CADRenderConverter{}).renderStage(t.Context(), dir, cadRenderSource{path: "mesh.stl"}, output, opts.Resolved()); err != nil {
+			if _, err := (CADRenderConverter{}).renderStage(t.Context(), dir, cadRenderSource{path: "mesh.stl"}, output, opts.Resolved()); err != nil {
 				t.Fatal(err)
 			}
 			got, err := os.ReadFile(output)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -125,7 +126,8 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageRender)
-	if err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o); err != nil {
+	projection, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
+	if err != nil {
 		return err
 	}
 
@@ -145,7 +147,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		if factorErr != nil {
 			return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, factorErr)
 		}
-		annotated, err := cadDimensionImage(model, meshBounds, doc, o, factor)
+		annotated, err := cadDimensionImage(model, meshBounds, doc, o, factor, projection)
 		if err != nil {
 			return fmt.Errorf("cad: annotate dimensions: %w", err)
 		}
@@ -177,10 +179,10 @@ func cadZeroExtent(b measurements.BBox) bool {
 	return true
 }
 
-func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, source cadRenderSource, outPath string, o CADOpts) error {
+func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, source cadRenderSource, outPath string, o CADOpts) (cadProjection, error) {
 	x, err := c.cadStage(jobDir, cadRenderReadOnly, cadRenderEngines)
 	if err != nil {
-		return err
+		return cadProjection{}, err
 	}
 	timeout := c.renderTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -208,11 +210,55 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-render", args...)
 	v, err := classifyCADStage(cadStageRender, ctx, stageCtx, timeout, out, cpu, err)
 	if err != nil {
-		return err
+		return cadProjection{}, err
 	}
 	if v.View != o.View || v.Size != *o.Size || v.Background != o.Background {
-		return fmt.Errorf("cad render: %w: the renderer reported view %q size %d background %q, the request was %q %d %q",
+		return cadProjection{}, fmt.Errorf("cad render: %w: the renderer reported view %q size %d background %q, the request was %q %d %q",
 			ErrCADRenderRejected, v.View, v.Size, v.Background, o.View, *o.Size, o.Background)
 	}
-	return nil
+	if !*o.Dimensions {
+		return cadProjection{}, nil
+	}
+	return parseCADProjection(v.Projection)
+}
+
+// Each VTK row maps (X, Y, Z) offsets from the mesh center and a constant
+// to one normalized PNG coordinate (right, down).
+type cadProjection [2][4]float64
+
+func parseCADProjection(raw json.RawMessage) (cadProjection, error) {
+	invalid := fmt.Errorf("cad render: %w: invalid camera projection", ErrCADRenderRejected)
+	// Fixed-size arrays would silently pad short rows and discard extra values.
+	// Pointers also distinguish explicit nulls from zero coefficients.
+	var rows [][]*float64
+	var p cadProjection
+	if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != len(p) {
+		return cadProjection{}, invalid
+	}
+	var scale [2]float64
+	for i, row := range rows {
+		if len(row) != len(p[i]) {
+			return cadProjection{}, invalid
+		}
+		for j, value := range row {
+			if value == nil {
+				return cadProjection{}, invalid
+			}
+			p[i][j] = *value
+		}
+		scale[i] = math.Hypot(math.Hypot(p[i][0], p[i][1]), p[i][2])
+		if scale[i] == 0 || math.IsInf(scale[i], 0) || p[i][3] < 0 || p[i][3] > 1 {
+			return cadProjection{}, invalid
+		}
+	}
+	// A parallel camera on a square viewport has perpendicular, equally
+	// scaled screen axes. Normalize before multiplying for extreme model sizes.
+	var dot float64
+	for i := range 3 {
+		dot += (p[0][i] / scale[0]) * (p[1][i] / scale[1])
+	}
+	if math.Abs(dot) > 1e-9 || math.Abs(scale[0]/scale[1]-1) > 1e-9 {
+		return cadProjection{}, invalid
+	}
+	return p, nil
 }

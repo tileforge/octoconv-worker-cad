@@ -33,86 +33,38 @@ type cadDimensionLine struct {
 
 const cadMaxBodyDimensions = 12
 
-// Match the orthographic camera in cmd/cad-worker/helper/cad-render. Bounds
-// position lines in mesh coordinates; the document supplies values in display units.
-type cadDimensionView struct {
-	right, up [3]float64
-	origin    [3]float64
-	scale     float64
-	center    cadPoint
-}
+type cadProjectedBox [8]cadPoint
 
-func cadDimensionViewOf(b stlBounds, view string, frame image.Rectangle) cadDimensionView {
-	var right, up [3]float64
-	switch view {
-	case "front":
-		right, up = [3]float64{1, 0, 0}, [3]float64{0, 0, 1}
-	case "back":
-		right, up = [3]float64{-1, 0, 0}, [3]float64{0, 0, 1}
-	case "left":
-		right, up = [3]float64{0, -1, 0}, [3]float64{0, 0, 1}
-	case "right":
-		right, up = [3]float64{0, 1, 0}, [3]float64{0, 0, 1}
-	case "top":
-		right, up = [3]float64{1, 0, 0}, [3]float64{0, 1, 0}
-	case "bottom":
-		right, up = [3]float64{1, 0, 0}, [3]float64{0, -1, 0}
-	default:
-		right = [3]float64{1 / math.Sqrt2, 1 / math.Sqrt2, 0}
-		up = [3]float64{-1 / math.Sqrt(6), 1 / math.Sqrt(6), 2 / math.Sqrt(6)}
-	}
-	origin := [3]float64{
-		(b.Min[0] + b.Max[0]) / 2,
-		(b.Min[1] + b.Max[1]) / 2,
-		(b.Min[2] + b.Max[2]) / 2,
-	}
-	var half float64
-	for corner := range 8 {
-		p := cadCornerOffset(b, corner, right, up)
-		half = max(half, math.Abs(p[0]), math.Abs(p[1]))
-	}
-	cam := cadDimensionView{right: right, up: up, origin: origin, center: cadPoint{
-		float64(frame.Min.X+frame.Max.X) / 2,
-		float64(frame.Min.Y+frame.Max.Y) / 2,
-	}}
-	if half > 0 {
-		// The raw renderer leaves 6% on each side of its square frame.
-		cam.scale = float64(frame.Dx()) * 0.88 / (2 * half)
-	}
-	return cam
-}
-
-func cadCornerOffset(b stlBounds, corner int, right, up [3]float64) cadPoint {
-	var p cadPoint
-	for axis := range 3 {
-		d := (b.Max[axis] - b.Min[axis]) / 2
-		if corner&(1<<axis) == 0 {
-			d = -d
-		}
-		p[0] += d * right[axis]
-		p[1] -= d * up[axis]
-	}
-	return p
-}
-
-func cadDimensionProjection(b stlBounds, view string, frame image.Rectangle) [8]cadPoint {
-	return cadDimensionViewOf(b, view, frame).project(b)
-}
-
-func (cam cadDimensionView) project(b stlBounds) [8]cadPoint {
-	var points [8]cadPoint
+// Apply the same VTK transform to the mesh and to each body's bounds.
+// Subtract the mesh center before scaling to retain small offsets on distant parts.
+func (p cadProjection) project(mesh, box stlBounds) (cadProjectedBox, bool) {
+	var points cadProjectedBox
 	for corner := range points {
-		var p cadPoint
+		q := cadPoint{p[0][3], p[1][3]}
 		for axis := range 3 {
-			coord := b.Max[axis]
-			if corner&(1<<axis) == 0 {
-				coord = b.Min[axis]
+			coord := box.Min[axis]
+			if corner&(1<<axis) != 0 {
+				coord = box.Max[axis]
 			}
-			d := coord - cam.origin[axis]
-			p[0] += d * cam.right[axis]
-			p[1] -= d * cam.up[axis]
+			d := coord - (mesh.Min[axis]+mesh.Max[axis])/2
+			q[0] += d * p[0][axis]
+			q[1] += d * p[1][axis]
 		}
-		points[corner] = cam.center.add(p.mul(cam.scale))
+		// Check the result too: finite inputs can overflow in the transform.
+		if !(q[0] >= 0 && q[0] <= 1 && q[1] >= 0 && q[1] <= 1) {
+			return cadProjectedBox{}, false
+		}
+		points[corner] = q
+	}
+	return points, true
+}
+
+func (points cadProjectedBox) in(frame image.Rectangle) [8]cadPoint {
+	for i, q := range points {
+		points[i] = cadPoint{
+			float64(frame.Min.X) + q[0]*float64(frame.Dx()),
+			float64(frame.Min.Y) + q[1]*float64(frame.Dy()),
+		}
 	}
 	return points
 }
@@ -149,7 +101,7 @@ func cadDimensionLines(points [8]cadPoint, box measurements.BBox) []cadDimension
 	return lines
 }
 
-func cadBodyDimensionLines(mesh stlBounds, doc measurements.Document, view string, frame image.Rectangle, factor float64) []cadDimensionLine {
+func cadBodyDimensionLines(mesh stlBounds, doc measurements.Document, projection cadProjection, frame image.Rectangle, factor float64) []cadDimensionLine {
 	if !(factor > 0) || math.IsNaN(factor) || math.IsInf(factor, 0) {
 		return nil
 	}
@@ -173,14 +125,17 @@ func cadBodyDimensionLines(mesh stlBounds, doc measurements.Document, view strin
 	if len(ranked) > cadMaxBodyDimensions {
 		ranked = ranked[:cadMaxBodyDimensions]
 	}
-	cam := cadDimensionViewOf(mesh, view, frame)
 	lines := make([]cadDimensionLine, 0, len(ranked)*3)
 	for _, i := range ranked {
 		body, ok := cadBoxInMesh(doc.Bodies[i].BBox, factor)
 		if !ok {
 			continue
 		}
-		lines = append(lines, cadDimensionLines(cam.project(body), doc.Bodies[i].BBox)...)
+		points, ok := projection.project(mesh, body)
+		if !ok {
+			continue
+		}
+		lines = append(lines, cadDimensionLines(points.in(frame), doc.Bodies[i].BBox)...)
 	}
 	return lines
 }
@@ -266,7 +221,7 @@ const cadDimensionOffset = 0.04
 // Fit the projected box, excluding the renderer's empty border. Dimension
 // lines run below and to the right. In isometric views the lower left
 // dimension also extends half its normal offset to the left.
-func cadDimensionFrame(bounds stlBounds, view string, size int, textSize, titleBottom float64) image.Rectangle {
+func cadDimensionFrame(points cadProjectedBox, view string, size int, textSize, titleBottom float64) image.Rectangle {
 	side := float64(size)
 	margin := side * 0.04
 	gutter := side*cadDimensionOffset + textSize*1.4
@@ -277,7 +232,7 @@ func cadDimensionFrame(bounds stlBounds, view string, size int, textSize, titleB
 	top := titleBottom + side*0.02
 	end := side - margin - gutter
 	var width, height float64
-	for _, p := range cadDimensionProjection(bounds, view, image.Rect(0, 0, size, size)) {
+	for _, p := range points.in(image.Rect(0, 0, size, size)) {
 		width = max(width, math.Abs(2*p[0]-side))
 		height = max(height, math.Abs(2*p[1]-side))
 	}
@@ -294,8 +249,22 @@ func cadDimensionImage(
 	doc measurements.Document,
 	opts CADOpts,
 	factor float64,
+	projection cadProjection,
 ) (image.Image, error) {
 	size := *opts.Size
+	points, ok := projection.project(bounds, bounds)
+	if !ok {
+		return nil, fmt.Errorf("%w: the projected mesh is outside the frame", ErrCADRenderRejected)
+	}
+	lo, hi := points[0], points[0]
+	for _, p := range points[1:] {
+		for i := range p {
+			lo[i], hi[i] = min(lo[i], p[i]), max(hi[i], p[i])
+		}
+	}
+	if max(hi[0]-lo[0], hi[1]-lo[1])*float64(size) < 1 {
+		return nil, fmt.Errorf("%w: the projected mesh is smaller than one pixel", ErrCADRenderRejected)
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, size, size))
 	if opts.Background == CADBackgroundOpq {
 		draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
@@ -319,15 +288,14 @@ func cadDimensionImage(
 	ink := image.NewUniform(color.RGBA{R: 43, G: 57, B: 69, A: 255})
 	pen := cadDimensionPen{image: dst, ink: ink, width: max(1.15, float64(size)/600)}
 	titleBottom := pen.heading(doc, titleFace)
-	frame := cadDimensionFrame(bounds, opts.View, size, textSize, float64(titleBottom))
+	frame := cadDimensionFrame(points, opts.View, size, textSize, float64(titleBottom))
 	// The empty camera border can extend into the heading.
 	model := dst.SubImage(image.Rect(0, titleBottom, size, size)).(*image.RGBA)
 	draw.ApproxBiLinear.Scale(model, frame, src, src.Bounds(), draw.Over, nil)
-	points := cadDimensionProjection(bounds, opts.View, frame)
-	for _, line := range cadDimensionLines(points, doc.BBox) {
+	for _, line := range cadDimensionLines(points.in(frame), doc.BBox) {
 		pen.dimension(line, face, textSize)
 	}
-	for _, line := range cadBodyDimensionLines(bounds, doc, opts.View, frame, factor) {
+	for _, line := range cadBodyDimensionLines(bounds, doc, projection, frame, factor) {
 		pen.dimension(line, face, textSize)
 	}
 	return dst, nil

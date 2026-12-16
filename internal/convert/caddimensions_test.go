@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/draw"
@@ -9,6 +10,109 @@ import (
 
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 )
+
+func TestDimensionImageRejectsUnusableProjections(t *testing.T) {
+	t.Parallel()
+	const size = 256
+	mesh := stlBounds{Max: [3]float64{10, 10, 10}}
+	doc := measurements.Document{BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}}
+	opts := CADOpts{Size: new(size)}.Resolved()
+	src := image.NewRGBA(image.Rect(0, 0, size, size))
+	for _, tt := range []struct {
+		name       string
+		projection cadProjection
+	}{
+		{"offscreen corners", cadProjection{{0.1, 0, 0, 0.6}, {0, 0, -0.1, 0.5}}},
+		{"overflow", cadProjection{{1e308, 0, 0, 0.5}, {0, 0, -1e308, 0.5}}},
+		{"not a number", cadProjection{{math.NaN(), 0, 0, 0.5}, {0, 0, -0.1, 0.5}}},
+		{"subpixel model", cadProjection{{1e-12, 0, 0, 0.5}, {0, 0, -1e-12, 0.5}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := cadDimensionImage(src, mesh, doc, opts, 1, tt.projection)
+			if !errors.Is(err, ErrCADRenderRejected) {
+				t.Fatalf("got %v, want invalid rendering rejected", err)
+			}
+		})
+	}
+}
+
+func TestBodyDimensionsUseOffsetCamera(t *testing.T) {
+	t.Parallel()
+	mesh := stlBounds{Min: [3]float64{10, 20, 30}, Max: [3]float64{12, 22, 32}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+		Bodies: []measurements.Body{{BBox: measurements.BBox{
+			Min: []float64{11, 21, 31}, Max: []float64{12, 22, 32},
+		}}},
+	}
+	// The camera points down X with Y increasing to the right. The model
+	// center lands at (40%, 60%) in a frame with a non-zero origin.
+	p := cadProjection{{0, 0.3, 0, 0.4}, {0, 0, -0.3, 0.6}}
+	lines := cadBodyDimensionLines(mesh, doc, p, image.Rect(10, 20, 110, 120), 1)
+	if len(lines) != 2 {
+		t.Fatalf("lines = %+v, want the two visible axes", lines)
+	}
+	nearPoint(t, lines[0].Start, cadPoint{50, 80})
+	nearPoint(t, lines[0].End, cadPoint{80, 80})
+	nearPoint(t, lines[1].Start, cadPoint{80, 80})
+	nearPoint(t, lines[1].End, cadPoint{80, 50})
+}
+
+func TestBodyDimensionsSkipUnprojectableBoxes(t *testing.T) {
+	t.Parallel()
+	mesh := stlBounds{Max: [3]float64{2, 2, 2}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{1, 1, 1}},
+		Bodies: []measurements.Body{
+			// Unit conversion overflows on the hidden Y axis.
+			{BBox: measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{1, math.MaxFloat64, 1}}},
+			{BBox: measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{0.5, 0.5, 0.5}}},
+		},
+	}
+	p := cadProjection{{0.4, 0, 0, 0.5}, {0, 0, -0.4, 0.5}}
+	lines := cadBodyDimensionLines(mesh, doc, p, image.Rect(0, 0, 100, 100), 2)
+	if len(lines) != 2 || lines[0].Value != "0.5" || lines[1].Value != "0.5" {
+		t.Fatalf("lines = %+v, want only the valid body's labels", lines)
+	}
+}
+
+// Synthetic parallel cameras keep the layout tests independent of VTK.
+// Only the renderer determines the actual view and framing in production.
+func testProjection(mesh stlBounds, view string) cadProjection {
+	p := map[string]cadProjection{
+		"front":  {{1, 0, 0}, {0, 0, -1}},
+		"back":   {{-1, 0, 0}, {0, 0, -1}},
+		"left":   {{0, -1, 0}, {0, 0, -1}},
+		"right":  {{0, 1, 0}, {0, 0, -1}},
+		"top":    {{1, 0, 0}, {0, -1, 0}},
+		"bottom": {{1, 0, 0}, {0, 1, 0}},
+		"iso":    {{math.Sqrt(3), math.Sqrt(3), 0}, {1, -1, -2}},
+	}[view]
+	var span float64
+	for _, row := range p {
+		var width float64
+		for i, extent := range mesh.Extents() {
+			width += math.Abs(row[i]) * extent
+		}
+		span = max(span, width)
+	}
+	for i := range p {
+		for j := range 3 {
+			p[i][j] *= 0.88 / span
+		}
+		p[i][3] = 0.5
+	}
+	return p
+}
+
+func testProjectedPoints(t *testing.T, mesh, box stlBounds, view string, frame image.Rectangle) [8]cadPoint {
+	t.Helper()
+	points, ok := testProjection(mesh, view).project(mesh, box)
+	if !ok {
+		t.Fatal("invalid projection")
+	}
+	return points.in(frame)
+}
 
 func TestDimensionImageFillsFrame(t *testing.T) {
 	const size = 1280
@@ -23,7 +127,7 @@ func TestDimensionImageFillsFrame(t *testing.T) {
 	marker := color.RGBA{R: 255, A: 255}
 	draw.Draw(src, image.Rect(77, 630, 1203, 650), image.NewUniform(marker), image.Point{}, draw.Src)
 	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: CADViewIso}
-	got, err := cadDimensionImage(src, mesh, doc, o, 1)
+	got, err := cadDimensionImage(src, mesh, doc, o, 1, testProjection(mesh, o.View))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +169,7 @@ func TestDimensionImageKeepsMarginsInEveryView(t *testing.T) {
 					want = color.RGBA{R: 255, G: 255, B: 255, A: 255}
 				}
 				src := image.NewRGBA(image.Rect(0, 0, size, size))
-				got, err := cadDimensionImage(src, mesh, doc, o, 1)
+				got, err := cadDimensionImage(src, mesh, doc, o, 1, testProjection(mesh, o.View))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -103,7 +207,7 @@ func TestDimensionImageWrapsAssumedUnitsAtThumbnailSize(t *testing.T) {
 	if title, unit := cadDimensionTitle(doc); title != "Size: 543210.45 × 65432.12 × 0.005" || unit != "micrometre (assumed)" {
 		t.Fatalf("heading lost a hidden or subpixel dimension or unit provenance: %s %s", title, unit)
 	}
-	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +243,7 @@ func TestDimensionImageHasVisibleStrokes(t *testing.T) {
 		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM,
 	}
 	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
-	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +270,7 @@ func TestDimensionImageLabelsShortBodyAtThumbnailSize(t *testing.T) {
 		}}},
 	}
 	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
-	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +299,7 @@ func TestDimensionImageKeepsOverallLabelsClear(t *testing.T) {
 	o := CADOpts{Size: new(size), Background: CADBackgroundOpq, View: "front"}
 	render := func() image.Image {
 		t.Helper()
-		got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1)
+		got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -235,7 +339,7 @@ func nearPoint(t *testing.T, got, want cadPoint) {
 
 func TestDimensionProjectionKeepsTheOverallCorners(t *testing.T) {
 	bounds := stlBounds{Min: [3]float64{0, 0, 0}, Max: [3]float64{2, 2, 2}}
-	points := cadDimensionProjection(bounds, "front", image.Rect(0, 0, 100, 100))
+	points := testProjectedPoints(t, bounds, bounds, "front", image.Rect(0, 0, 100, 100))
 	nearPoint(t, points[0], cadPoint{6, 94})
 	nearPoint(t, points[1], cadPoint{94, 94})
 	nearPoint(t, points[4], cadPoint{6, 6})
@@ -247,7 +351,7 @@ func TestBodyDimensionsSitOnTheOverallCamera(t *testing.T) {
 	overall := measurements.BBox{Min: []float64{0, 0, 0}, Max: []float64{2, 2, 2}}
 	part := measurements.BBox{Min: []float64{1, 1, 1}, Max: []float64{2, 2, 2}}
 	doc := measurements.Document{BBox: overall, Bodies: []measurements.Body{{BBox: part}}}
-	lines := cadBodyDimensionLines(mesh, doc, "front", frame, 1)
+	lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "front"), frame, 1)
 	if len(lines) != 2 {
 		t.Fatalf("lines = %d, want the two visible axes", len(lines))
 	}
@@ -256,10 +360,10 @@ func TestBodyDimensionsSitOnTheOverallCamera(t *testing.T) {
 			t.Fatalf("value %q", line.Value)
 		}
 	}
-	overallPoints := cadDimensionProjection(mesh, "front", frame)
-	bodyPoints := cadDimensionViewOf(mesh, "front", frame).project(stlBounds{
+	overallPoints := testProjectedPoints(t, mesh, mesh, "front", frame)
+	bodyPoints := testProjectedPoints(t, mesh, stlBounds{
 		Min: [3]float64{1, 1, 1}, Max: [3]float64{2, 2, 2},
-	})
+	}, "front", frame)
 	nearPoint(t, bodyPoints[0], cadPoint{50, 50})
 	nearPoint(t, bodyPoints[7], overallPoints[7])
 }
@@ -273,13 +377,13 @@ func TestBodyDimensionsUseTheDisplayUnit(t *testing.T) {
 		}}},
 	}
 	frame := image.Rect(0, 0, 100, 100)
-	lines := cadBodyDimensionLines(mesh, doc, "front", frame, 25.4)
+	lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "front"), frame, 25.4)
 	if len(lines) != 2 || lines[0].Value != "1.0" || lines[1].Value != "1.0" {
 		t.Fatalf("lines = %+v", lines)
 	}
-	points := cadDimensionViewOf(mesh, "front", frame).project(stlBounds{
+	points := testProjectedPoints(t, mesh, stlBounds{
 		Min: [3]float64{0, 0, 0}, Max: [3]float64{25.4, 25.4, 25.4},
-	})
+	}, "front", frame)
 	if !lineOnProjectedEdge(lines[0], points) || !lineOnProjectedEdge(lines[1], points) {
 		t.Fatalf("lines are not on the scaled body: %+v", lines)
 	}
@@ -314,7 +418,7 @@ func TestBodyDimensionsSkipTheOverallBoxAndTheSmallest(t *testing.T) {
 	}
 	mesh := stlBounds{Min: [3]float64{0, 0, 0}, Max: [3]float64{100, 100, 100}}
 	frame := image.Rect(0, 0, 200, 200)
-	if lines := cadBodyDimensionLines(mesh, doc, "iso", frame, 1); len(lines) != 0 {
+	if lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "iso"), frame, 1); len(lines) != 0 {
 		t.Fatalf("overall body drew %d lines", len(lines))
 	}
 	doc.Bodies = nil
@@ -324,7 +428,7 @@ func TestBodyDimensionsSkipTheOverallBoxAndTheSmallest(t *testing.T) {
 			Min: []float64{0, 0, 0}, Max: []float64{span, span, span},
 		}})
 	}
-	lines := cadBodyDimensionLines(mesh, doc, "iso", frame, 1)
+	lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "iso"), frame, 1)
 	seen := map[string]bool{}
 	for _, line := range lines {
 		seen[line.Value] = true
@@ -354,11 +458,11 @@ func TestBodyDimensionsKeepFarBoxesOnTheUnitFactor(t *testing.T) {
 		}}},
 	}
 	frame := image.Rect(0, 0, 100, 100)
-	lines := cadBodyDimensionLines(mesh, doc, "front", frame, 1)
-	points := cadDimensionViewOf(mesh, "front", frame).project(stlBounds{
+	lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "front"), frame, 1)
+	points := testProjectedPoints(t, mesh, stlBounds{
 		Min: [3]float64{origin, origin, origin},
 		Max: [3]float64{origin + 50, origin + 50, origin + 50},
-	})
+	}, "front", frame)
 	if len(lines) != 2 || !lineOnProjectedEdge(lines[0], points) || !lineOnProjectedEdge(lines[1], points) {
 		t.Fatalf("far body lines = %+v", lines)
 	}
@@ -376,7 +480,7 @@ func TestBodyDimensionsKeepFarBoxesOnTheUnitFactor(t *testing.T) {
 		Min: [3]float64{origin, origin, origin},
 		Max: [3]float64{origin + 10, origin + 10, origin + 10},
 	}
-	if lines := cadBodyDimensionLines(mesh, doc, "front", image.Rect(0, 0, 400, 400), 1); len(lines) == 0 {
+	if lines := cadBodyDimensionLines(mesh, doc, testProjection(mesh, "front"), image.Rect(0, 0, 400, 400), 1); len(lines) == 0 {
 		t.Fatal("a smaller far box was treated as the overall box")
 	}
 }
@@ -384,7 +488,7 @@ func TestBodyDimensionsKeepFarBoxesOnTheUnitFactor(t *testing.T) {
 func TestBottomViewProjectsOffsetBody(t *testing.T) {
 	bounds := stlBounds{Max: [3]float64{100, 100, 10}}
 	body := stlBounds{Min: [3]float64{75, 25, 0}, Max: [3]float64{90, 40, 5}}
-	cam := cadDimensionViewOf(bounds, "bottom", image.Rect(0, 0, 100, 100))
+	points := testProjectedPoints(t, bounds, body, "bottom", image.Rect(0, 0, 100, 100))
 	// Looking up with -Y as the camera up vector, X runs right and Y runs down.
-	nearPoint(t, cam.project(body)[0], cadPoint{72, 28})
+	nearPoint(t, points[0], cadPoint{72, 28})
 }
