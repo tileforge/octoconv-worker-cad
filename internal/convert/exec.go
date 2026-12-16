@@ -197,7 +197,7 @@ func runCommandLimitedEnv(ctx context.Context, limit int, env []string, name str
 // point rather than a changed signature everywhere: only the tex engine has a
 // question the answer helps with.
 func runCommandLimitedEnvCPU(ctx context.Context, limit int, env []string, name string, args ...string) ([]byte, engineCPU, error) {
-	return runCommandCore(ctx, limit, env, name, name, args...)
+	return runCommandCore(ctx, limit, env, nil, name, name, args...)
 }
 
 // runCommandAs runs name -- the command actually exec'd -- but names label in
@@ -213,7 +213,7 @@ func runCommandLimitedEnvCPU(ctx context.Context, limit int, env []string, name 
 // group on ctx.Done, unbounded tail buffers, stdout returned even on a
 // non-zero exit.
 func runCommandAs(ctx context.Context, label, name string, args ...string) ([]byte, error) {
-	out, _, err := runCommandCore(ctx, 0, nil, label, name, args...)
+	out, _, err := runCommandCore(ctx, 0, nil, nil, label, name, args...)
 	return out, err
 }
 
@@ -221,8 +221,9 @@ func runCommandAs(ctx context.Context, label, name string, args ...string) ([]by
 // started (name) separated from the name every error shape reports (label).
 // runCommandLimitedEnvCPU calls this with label == name, so every existing
 // caller's error text is byte-identical to before this split.
-func runCommandCore(ctx context.Context, limit int, env []string, label, name string, args ...string) ([]byte, engineCPU, error) {
+func runCommandCore(ctx context.Context, limit int, env []string, files []*os.File, label, name string, args ...string) ([]byte, engineCPU, error) {
 	cmd := exec.Command(name, args...)
+	cmd.ExtraFiles = files
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = engineWaitDelay
 	if env != nil {

@@ -424,7 +424,36 @@ def measure_draft(fmt, src, shape, triangles):
     return draft
 
 
-def run(fmt, src, out, fd, quality, measure):
+def write_faces(shape, mesh_fd, count):
+    """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
+    import numpy as np
+    from OCP.RWMesh import RWMesh_FaceIterator
+
+    os.ftruncate(mesh_fd, count * 36)
+    with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
+        triangles = np.ndarray((count, 3, 3), dtype="<f4", buffer=storage)
+        offset = 0
+        faces = RWMesh_FaceIterator(shape)
+        while faces.More():
+            nodes = np.fromiter(
+                (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper() + 1)),
+                dtype=(np.float32, 3), count=faces.NbNodes())
+            for start in range(faces.ElemLower(), faces.ElemUpper() + 1, STL_WRITE_CHUNK):
+                end = min(start + STL_WRITE_CHUNK, faces.ElemUpper() + 1)
+                ids = np.fromiter(
+                    (faces.TriangleOriented(i).Get() for i in range(start, end)),
+                    dtype=(np.int32, 3), count=end - start)
+                ids -= faces.NodeLower()
+                if ids.min() < 0 or ids.max() >= len(nodes):
+                    raise ValueError("triangle index outside face")
+                triangles[offset:offset + len(ids)] = nodes[ids]
+                offset += len(ids)
+            faces.Next()
+        del triangles
+    return offset
+
+
+def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
@@ -477,20 +506,32 @@ def run(fmt, src, out, fd, quality, measure):
             sys.stderr.write("cad-mesh: faces=%d meshed=%d\n" % (faces, meshed))
             verdict(fd, "incomplete", "face_not_triangulated", load_fails=fails)
             return EXIT_UNREADABLE
-        writer = StlAPI_Writer()
-        writer.ASCIIMode = False
-        if not writer.Write(shape, out):
-            verdict(fd, "empty", "write_failed", load_fails=fails)
-            return EXIT_EMPTY
-        size = os.path.getsize(out)
-        triangles = (size - 84) // 50
-        if triangles <= 0:
-            verdict(fd, "empty", "no_triangles", load_fails=fails)
-            return EXIT_EMPTY
-        if size != 84 + 50 * triangles or triangles != expected:
-            sys.stderr.write("cad-mesh: stl bytes=%d triangles=%d mesh triangles=%d\n" % (size, triangles, expected))
-            verdict(fd, "incomplete", "stl_count_mismatch", load_fails=fails)
-            return EXIT_UNREADABLE
+        if mesh_fd is not None:
+            if expected > max_triangles:
+                verdict(fd, "too_complex", "triangle_limit", expected, fails)
+                return EXIT_TOO_COMPLEX
+            if expected == 0:
+                verdict(fd, "empty", "no_triangles", load_fails=fails)
+                return EXIT_EMPTY
+            triangles = write_faces(shape, mesh_fd, expected)
+            if triangles != expected:
+                verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
+                return EXIT_UNREADABLE
+        else:
+            writer = StlAPI_Writer()
+            writer.ASCIIMode = False
+            if not writer.Write(shape, out):
+                verdict(fd, "empty", "write_failed", load_fails=fails)
+                return EXIT_EMPTY
+            size = os.path.getsize(out)
+            triangles = (size - 84) // 50
+            if triangles <= 0:
+                verdict(fd, "empty", "no_triangles", load_fails=fails)
+                return EXIT_EMPTY
+            if size != 84 + 50 * triangles or triangles != expected:
+                sys.stderr.write("cad-mesh: stl bytes=%d triangles=%d mesh triangles=%d\n" % (size, triangles, expected))
+                verdict(fd, "incomplete", "stl_count_mismatch", load_fails=fails)
+                return EXIT_UNREADABLE
         if measure:
             try:
                 write_draft(measure, measure_draft(fmt, src, shape, triangles))
@@ -726,7 +767,7 @@ def stats_shells(vol, root):
     return sums[root == np.arange(len(root))] / 6.0
 
 
-def stats(src, out, measure, fd):
+def stats(src, out, measure, fd, mesh_fd=None, max_triangles=None):
     import numpy as np
 
     vertices, _ = stats_read(src)
@@ -739,15 +780,30 @@ def stats(src, out, measure, fd):
     if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
         verdict(fd, "unreadable", "stl_malformed")
         return EXIT_UNREADABLE
-    try:
-        written = stats_write(out, vertices)
-    except BaseException:
-        stats_discard(out)
-        raise
-    if not written:
-        stats_discard(out)
-        verdict(fd, "unreadable", "stl_malformed")
-        return EXIT_UNREADABLE
+    if mesh_fd is not None:
+        # ASCII STL coordinates are parsed as float64. Reject overflow before
+        # converting them to the float32 representation VTK will consume.
+        if np.max(np.abs([lo, hi])) > np.finfo(np.float32).max:
+            verdict(fd, "unreadable", "stl_malformed")
+            return EXIT_UNREADABLE
+        if triangles > max_triangles:
+            verdict(fd, "too_complex", "triangle_limit", triangles)
+            return EXIT_TOO_COMPLEX
+        os.ftruncate(mesh_fd, triangles * 36)
+        with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
+            points = np.ndarray(vertices.shape, dtype="<f4", buffer=storage)
+            points[:] = vertices
+            del points
+    else:
+        try:
+            written = stats_write(out, vertices)
+        except BaseException:
+            stats_discard(out)
+            raise
+        if not written:
+            stats_discard(out)
+            verdict(fd, "unreadable", "stl_malformed")
+            return EXIT_UNREADABLE
     vol, area = stats_mass(vertices)
     index, nv = stats_index(vertices)
     findings = stats_findings(index, nv)
@@ -790,17 +846,28 @@ def stats(src, out, measure, fd):
     return 0
 
 
+def parse_output(parser, argv):
+    parser.add_argument("--mesh-fd", type=int)
+    parser.add_argument("--max-triangles", type=int)
+    parser.add_argument("src")
+    parser.add_argument("out", nargs="?")
+    args = parser.parse_args(argv)
+    if (args.mesh_fd is None) == (args.out is None):
+        parser.error("specify one mesh destination")
+    if args.mesh_fd is not None and (not args.max_triangles or args.max_triangles < 1):
+        parser.error("--mesh-fd requires a positive triangle limit")
+    return args
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "stats":
         ap = Parser(prog="cad-mesh stats", add_help=False)
         ap.add_argument("--measure", required=True)
-        ap.add_argument("src")
-        ap.add_argument("out")
-        args = ap.parse_args(sys.argv[2:])
+        args = parse_output(ap, sys.argv[2:])
         fd = os.dup(1)
         os.dup2(2, 1)
         try:
-            return stats(args.src, args.out, args.measure, fd)
+            return stats(args.src, args.out, args.measure, fd, args.mesh_fd, args.max_triangles)
         except MemoryError:
             verdict(fd, "too_complex", "out_of_memory")
             return EXIT_TOO_COMPLEX
@@ -812,12 +879,10 @@ def main():
     ap.add_argument("--format", required=True, choices=("step", "iges"))
     ap.add_argument("--quality", choices=sorted(QUALITY), default="standard")
     ap.add_argument("--measure", default="")
-    ap.add_argument("src")
-    ap.add_argument("out")
-    args = ap.parse_args()
+    args = parse_output(ap, sys.argv[1:])
     fd = os.dup(1)
     os.dup2(2, 1)
-    return run(args.format, args.src, args.out, fd, args.quality, args.measure)
+    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles)
 
 
 if __name__ == "__main__":

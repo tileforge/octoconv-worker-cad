@@ -227,6 +227,29 @@ def verdict(fd, args, verdict_name, reason, triangles=0, extra=None):
     os.write(fd, ("CADVERDICT " + json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii"))
 
 
+def shared_polydata(fd):
+    """Map the sealed buffer into VTK without decoding another STL."""
+    import mmap
+    import numpy as np
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+
+    size = os.fstat(fd).st_size
+    if not size or size % 36:
+        raise ValueError("invalid triangle buffer length")
+    storage = mmap.mmap(fd, 0, access=mmap.ACCESS_READ)
+    xyz = np.frombuffer(storage, dtype="<f4").reshape(-1, 3)
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(xyz, deep=False))
+    cells = vtkCellArray()
+    cells.SetData(3, numpy_to_vtk(np.arange(len(xyz), dtype=np.int32), deep=False))
+    poly = vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetPolys(cells)
+    return poly
+
+
 def render(fd, args):
     from vtkmodules.vtkCommonCore import vtkObject
     from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkPolyDataNormals
@@ -238,10 +261,13 @@ def render(fd, args):
     from vtkmodules.vtkRenderingOpenGL2 import vtkOSOpenGLRenderWindow
 
     vtkObject.GlobalWarningDisplayOff()
-    reader = vtkSTLReader()
-    reader.SetFileName(args.src)
-    reader.Update()
-    poly = reader.GetOutput()
+    if args.mesh_fd is not None:
+        poly = shared_polydata(args.mesh_fd)
+    else:
+        reader = vtkSTLReader()
+        reader.SetFileName(args.src)
+        reader.Update()
+        poly = reader.GetOutput()
     triangles = poly.GetNumberOfCells()
     if triangles == 0:
         sys.stderr.write("cad-render: input has no triangles\n")
@@ -396,9 +422,12 @@ def main():
     ap.add_argument("--material", choices=sorted(METALS))
     ap.add_argument("--color", choices=("natural", *COLORS))
     ap.add_argument("--finish", choices=sorted(FINISHES))
-    ap.add_argument("src")
+    ap.add_argument("--mesh-fd", type=int)
+    ap.add_argument("src", nargs="?")
     ap.add_argument("dst")
     args = ap.parse_args()
+    if (args.mesh_fd is None) == (args.src is None):
+        ap.error("specify one mesh source")
     if args.render_mode is None:
         args.render_mode = "realistic" if args.material or args.color or args.finish else "technical"
     args.material = args.material or "steel"

@@ -252,15 +252,21 @@ func (c CADConverter) meshStage(ctx context.Context, jobDir, format, inPath, out
 	return classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 }
 
-func (c CADConverter) statsStage(ctx context.Context, jobDir, inPath, outPath, measure string) (cadVerdict, error) {
+func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPath, quality, measure string, mesh *os.File) (cadVerdict, error) {
 	x, err := c.cadStage(jobDir, cadMeshReadOnly, cadMeshEngines)
 	if err != nil {
 		return cadVerdict{}, err
 	}
+	x.files = []*os.File{mesh}
+	args := []string{"--format", format, "--quality", quality}
+	if format == "stl" {
+		args = []string{"stats"}
+	}
+	args = append(args, "--measure", measure, "--mesh-fd", "3", "--max-triangles", strconv.Itoa(CADMaxRenderTriangles), inPath)
 	timeout := c.meshTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-mesh", "stats", "--measure", measure, inPath, outPath)
+	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-mesh", args...)
 	return classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 }
 
@@ -477,21 +483,28 @@ func judgeBinarySTL(path string) (int, stlBounds, error) {
 	if want := stlHeaderBytes + stlTriangleBytes*n; info.Size() != want {
 		return 0, bounds, fmt.Errorf("%w: STL is %d bytes, %d triangles need exactly %d", ErrCADEmptyResult, info.Size(), n, want)
 	}
+	return scanTriangles(r, n, stlTriangleBytes, 12)
+}
+
+// Both conventional STL export and a preview buffer contain little-endian
+// float32 vertices. Only STL has a normal prefix and attribute suffix.
+func scanTriangles(r io.Reader, n, stride, vertexOffset int64) (int, stlBounds, error) {
+	var bounds stlBounds
 	first := true
-	block := make([]byte, stlBlockTriangle*stlTriangleBytes)
+	block := make([]byte, stlBlockTriangle*stride)
 	for remaining := n; remaining > 0; {
 		count := min(remaining, int64(stlBlockTriangle))
-		buf := block[:count*stlTriangleBytes]
+		buf := block[:count*stride]
 		if _, err := io.ReadFull(r, buf); err != nil {
-			return 0, bounds, fmt.Errorf("%w: read STL triangles: %v", ErrCADEmptyResult, err)
+			return 0, bounds, fmt.Errorf("%w: read mesh triangles: %v", ErrCADEmptyResult, err)
 		}
 		for t := int64(0); t < count; t++ {
-			tri := buf[t*stlTriangleBytes:]
+			tri := buf[t*stride+vertexOffset:]
 			for v := 0; v < 3; v++ {
 				for axis := 0; axis < 3; axis++ {
-					x := float64(math.Float32frombits(binary.LittleEndian.Uint32(tri[12+v*12+axis*4:])))
+					x := float64(math.Float32frombits(binary.LittleEndian.Uint32(tri[v*12+axis*4:])))
 					if math.IsNaN(x) || math.IsInf(x, 0) {
-						return 0, bounds, fmt.Errorf("%w: STL has a non-finite vertex coordinate", ErrCADEmptyResult)
+						return 0, bounds, fmt.Errorf("%w: mesh has a non-finite vertex coordinate", ErrCADEmptyResult)
 					}
 					if first || x < bounds.Min[axis] {
 						bounds.Min[axis] = x
