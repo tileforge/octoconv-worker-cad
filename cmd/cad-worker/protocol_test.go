@@ -701,6 +701,10 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 		version                   int
 		raw, wantOutput, errorKey string
 	}{
+		{"brushed STL", "cad", "stl", 3, `{"finish":"brushed"}`, `{"finish":"brushed"}`, ""},
+		{"blasted solid", "cad", "step", 3, `{"body_surfaces":[{"body":0,"finish":"sandblasted"}]}`, `{"body_surfaces":[{"body":0,"finish":"sandblasted"}]}`, ""},
+		{"v2 has no brushed finish", "cad", "step", 2, `{"finish":"brushed"}`, "", "finish"},
+		{"v2 has no blasted finish", "cad", "iges", 2, `{"finish":"sandblasted"}`, "", "finish"},
 		{"body surfaces", "cad", "step", 3, `{"body_surfaces":[{"body":0,"color":"blue"}]}`, `{"body_surfaces":[{"body":0,"color":"blue"}]}`, ""},
 		{"v2 has no overrides", "cad", "step", 2, `{"body_surfaces":[{"body":0,"material":"steel"}]}`, "", "body_surfaces"},
 		{"source colors", "cad", "step", 3, `{"color":"source"}`, `{"color":"source"}`, ""},

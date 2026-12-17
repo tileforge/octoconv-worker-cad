@@ -334,12 +334,13 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 		return err
 	}
 	// llvmpipe specialises shaders for the framebuffer. Warm the default
-	// size, including the texture variant used by anodized surfaces.
+	// size, including anodized textures and the shared metal grain shader.
 	for _, opts := range []CADOpts{
 		{Background: CADBackgroundOpq},
 		{Background: CADBackgroundTr, Size: new(cadPreflightFrame)},
 		{RenderMode: "realistic"},
 		{RenderMode: "realistic", Material: "aluminum", Finish: "anodized"},
+		{RenderMode: "realistic", Finish: CADFinishBrushed},
 	} {
 		o := opts.Resolved()
 		name := o.RenderMode + "-" + o.Finish + "-" + o.Background

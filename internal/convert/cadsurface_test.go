@@ -35,6 +35,8 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 		{"finish only", `{"finish":"bare"}`, "realistic steel natural bare"},
 		{"explicit realistic", `{"render_mode":"realistic"}`, "realistic steel natural bare"},
 		{"explicit technical", `{"render_mode":"technical","material":"aluminum","color":"blue","finish":"anodized"}`, "technical aluminum blue anodized"},
+		{"brushed steel", `{"finish":"brushed"}`, "realistic steel natural brushed"},
+		{"blasted copper", `{"material":"copper","finish":"sandblasted","render_mode":"technical"}`, "technical copper natural sandblasted"},
 		{"polished", `{"material":"copper","finish":"polished"}`, "realistic copper natural polished"},
 		{"anodized", `{"material":"aluminum","color":"blue","finish":"anodized"}`, "realistic aluminum blue anodized"},
 		{"powder coat", `{"material":"steel","color":"black","finish":"matte_powder_coat"}`, "realistic steel black matte_powder_coat"},

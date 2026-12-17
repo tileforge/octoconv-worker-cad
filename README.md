@@ -12,7 +12,7 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. STL inputs use their existing triangles. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
 
-During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic and anodized previews. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
+During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic, anodized and textured metal previews. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
 
 To check the cache in the Linux model image, build the test binary with
 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -tags cadintegration -o shader.test ./internal/convert`
@@ -31,7 +31,9 @@ An explicit mode takes precedence. If you omit it, specifying any material, colo
 | `render_mode` | `technical`, `realistic` | `technical` unless a surface option is present |
 | `material` | `steel`, `aluminum`, `copper` | `steel` |
 | `color` | `natural`, `blue`, `black`, `source` (STEP only) | `natural` |
-| `finish` | `bare`, `polished`, `anodized`, `matte_powder_coat` | `bare` |
+| `finish` | `bare`, `polished`, `anodized`, `matte_powder_coat`, `brushed`, `sandblasted` | `bare` |
+
+Use `{"material":"steel","finish":"brushed"}` for directional strokes along the longest axis of the model bounds. At the ends, the strokes turn along the next longest axis. Choose `sandblasted` for a fine, evenly scattered grain and softer reflections. Both finishes work on the whole model or on individual STEP and IGES solids. Realistic mode filters the grain at the output resolution. Technical mode uses only the finish roughness for shading. The visual grain size is relative to the model and does not specify a manufacturing roughness. Install the matching v3 manifest to enable the new finishes.
 
 For STEP previews, `{"color":"source"}` reads embedded surface colors with XCAF. The sealed mesh carries one sRGB triplet and a presence byte per triangle. VTK uses the specified material and finish for lighting and the natural tint for uncolored faces. Source alpha is ignored. The default `natural` skips XCAF.
 

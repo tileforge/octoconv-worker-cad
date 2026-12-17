@@ -30,13 +30,13 @@
                 "body": {"type": "integer", "minimum": 0, "maximum": 2147483647},
                 "material": {"type": "string", "enum": ["steel", "copper", "aluminum"]},
                 "color": {"type": "string", "enum": ["natural", "blue", "black", "source"]},
-                "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat"]}
+                "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat", "brushed", "sandblasted"]}
               }
             }
           },
           "material": {"type": "string", "enum": ["steel", "copper", "aluminum"], "default": "steel"},
           "color": {"type": "string", "enum": ["natural", "blue", "black", "source"], "default": "natural", "description": "Use source only for STEP previews to read surface colors from the file."},
-          "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat"], "default": "bare"}
+          "finish": {"type": "string", "enum": ["bare", "polished", "anodized", "matte_powder_coat", "brushed", "sandblasted"], "default": "bare"}
         }
       },
       "formats": [

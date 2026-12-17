@@ -16,12 +16,14 @@ const (
 	// Seven bits per triangle identify an override. Zero means the base surface.
 	CADMaxBodySurfaces = 127
 
-	CADViewIso       = "iso"
-	CADViewAuto      = "auto"
-	CADColorSource   = "source"
-	CADQualityStd    = "standard"
-	CADBackgroundOpq = "opaque"
-	CADBackgroundTr  = "transparent"
+	CADViewIso           = "iso"
+	CADViewAuto          = "auto"
+	CADColorSource       = "source"
+	CADFinishBrushed     = "brushed"
+	CADFinishSandblasted = "sandblasted"
+	CADQualityStd        = "standard"
+	CADBackgroundOpq     = "opaque"
+	CADBackgroundTr      = "transparent"
 )
 
 var (
@@ -34,7 +36,7 @@ var (
 	cadRenderModes = map[string]bool{"technical": true, "realistic": true}
 	cadMaterials   = map[string]bool{"steel": true, "copper": true, "aluminum": true}
 	cadColors      = map[string]bool{"natural": true, "blue": true, "black": true, CADColorSource: true}
-	cadFinishes    = map[string]bool{"bare": true, "polished": true, "anodized": true, "matte_powder_coat": true}
+	cadFinishes    = map[string]bool{"bare": true, "polished": true, "anodized": true, "matte_powder_coat": true, CADFinishBrushed: true, CADFinishSandblasted: true}
 )
 
 type CADBodySurface struct {
