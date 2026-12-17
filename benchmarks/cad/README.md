@@ -2,6 +2,8 @@
 
 The [input manifest](models.tsv) pins 300 different files with SHA-256 digests, original paths and byte counts. The first 100 retain their original identifiers and checksums. The [paired results](results-300.tsv) contain one technical and one realistic attempt per file, including failures. Model files stay upstream.
 
+See the [experimental Rust mesh comparison](rust/README.md) for a second geometry implementation using this corpus and the same VTK renderer.
+
 ## Inputs
 
 | Source | STEP | STL | IGES |
