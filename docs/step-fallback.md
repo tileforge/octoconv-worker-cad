@@ -44,3 +44,20 @@ docker run --rm --network none --entrypoint /opt/venv/bin/python \
   -v "$PWD/cmd/cad-worker/helper:/helpers:ro" octoconv-cad-worker:step \
   -IB /helpers/cad_step_reference_test.py
 ```
+
+## Retry performance
+
+The helper measures independent solids in the kernel's existing Rayon thread pool. It still tessellates and validates one solid at a time in input order, with one shared triangle budget. The release profile enables ThinLTO. This increases build time. For assemblies made entirely of solids, OCCT reuses the individual body bounds to compute the overall box. A loose edge or point still triggers a whole-shape calculation.
+
+The following comparison uses the two recoverable files above. The baseline is `7ae6e64`. Each realistic result is the median of three end-to-end runs per version. Each technical result is one run. Times include the guard, the original OCCT attempt, reference measurements, Rust, VTK, dimensions and PNG validation.
+
+| File | Mode | Before | After | Reduction |
+| --- | --- | ---: | ---: | ---: |
+| 105.step | realistic | 19.92 s | 17.16 s | 13.9% |
+| 105.step | technical | 19.74 s | 16.92 s | 14.3% |
+| 145.step | realistic | 13.65 s | 10.54 s | 22.8% |
+| 145.step | technical | 13.49 s | 10.33 s | 23.4% |
+
+All eight PNG pairs and the corresponding measurement documents matched byte for byte. This sample measures the fallback on these two assemblies only.
+
+The [paired benchmark harness](https://github.com/tileforge/octoconv-worker-cad/blob/74be6a4fee327f69bc2c780c7f140a7034f6aa89/benchmarks/cad/paired.py) drove a preflighted worker in a Linux arm64 container with seven CPUs, 8 GiB RAM and two Mesa threads. Both versions used the same Go binary and the same image, with the candidate helpers mounted read-only for the optimized runs. Jobs ran serially in fresh directories. Version order alternated between realistic rounds. The input hashes, ISO view, 1280 px size and dimensions setting were identical.

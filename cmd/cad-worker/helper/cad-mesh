@@ -136,7 +136,9 @@ def normalize_unit(name):
 
 
 def length_unit_of(mm_map, ref):
-    pat = re.compile(rb"(?<![0-9A-Za-z])#" + ref + rb"\s*=\s*([^;]*);")
+    # Start with a literal so the regex engine can skip directly to '#'.
+    # Looking back over the marker still rejects an alphanumeric prefix.
+    pat = re.compile(rb"#(?<![0-9A-Za-z]#)" + ref + rb"\s*=\s*([^;]*);")
     m = pat.search(mm_map)
     if not m or b"LENGTH_UNIT" not in m.group(1):
         return None
@@ -411,9 +413,26 @@ def sew_closed_iges(shape):
     return shape
 
 
+def step_reference_box(shape, boxes):
+    """Combine exact solid bounds only when they cover every primitive."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_SOLID, TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+
+    # step_reference already excludes loose faces. Free wires or points can
+    # still extend the document beyond the solid boxes.
+    if not boxes or any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
+                        for kind in (TopAbs_EDGE, TopAbs_VERTEX)):
+        return document_box(shape)
+    lo = [min(body["bbox"]["min"][axis] for body in boxes) for axis in range(3)]
+    hi = [max(body["bbox"]["max"][axis] for body in boxes) for axis in range(3)]
+    if sum((b - a) ** 2 for a, b in zip(lo, hi)) > FINITE_LIMIT ** 2:
+        return document_box(shape)
+    return lo, hi
+
+
 def measure_draft(fmt, src, shape, triangles, per_body=None):
     solids, closed, volume, area, reason, boxes = solid_summary(shape, per_body)
-    lo, hi = document_box(shape)
+    lo, hi = step_reference_box(shape, boxes) if per_body is not None else document_box(shape)
     unit, raw = iges_declared(src) if fmt == "iges" else step_declared(src)
     if unit == "" and raw != "":
         sys.stderr.write("cad-mesh: unit text not in vocabulary: %s\n" % raw)
