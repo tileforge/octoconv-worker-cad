@@ -55,8 +55,10 @@ def box_diag(box):
     return ((hi.X() - lo.X()) ** 2 + (hi.Y() - lo.Y()) ** 2 + (hi.Z() - lo.Z()) ** 2) ** 0.5
 
 
-def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED):
+def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED, reference=None):
     obj = {"stage": "mesh", "verdict": verdict_name, "reason": reason, "triangles": triangles, "load_fails": load_fails}
+    if reference is not None:
+        obj["step_reference"] = reference
     os.write(fd, ("CADVERDICT " + json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii"))
 
 
@@ -109,19 +111,22 @@ def face_survey(shape):
     return faces, meshed, triangles
 
 
-def load_check(reader):
+def load_failures(reader):
     checks = reader.WS().ModelCheckList(False)
-    fails = 0
-    numeric = 0
     checks.Start()
     while checks.More():
         check = checks.Value()
-        fails += check.NbFails()
         for i in range(1, check.NbFails() + 1):
-            text = check.Fail(i).ToCString()
-            if any(marker in text for marker in NUMERIC_FAIL_MARKERS):
-                numeric += 1
+            yield check.Fail(i).ToCString()
         checks.Next()
+
+
+def load_check(reader):
+    fails = numeric = 0
+    for text in load_failures(reader):
+        fails += 1
+        if any(marker in text for marker in NUMERIC_FAIL_MARKERS):
+            numeric += 1
     return fails, numeric
 
 
@@ -260,7 +265,7 @@ def applied_factor(fmt, unit, raw):
     return MM_PER_UNIT[unit]
 
 
-def solid_summary(shape):
+def solid_summary(shape, per_body=None):
     from OCP.BRep import BRep_Tool
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
@@ -296,6 +301,12 @@ def solid_summary(shape):
             sprops = GProp_GProps()
             BRepGProp.SurfaceProperties_s(solid, sprops)
             area += sprops.Mass()
+            if per_body is not None:
+                per_body.append({"volume": mass, "area": sprops.Mass()})
+        # A retry needs every occurrence. Stop as soon as a body cannot
+        # be validated, even in an assembly with hundreds of later parts.
+        if per_body is not None and (closed != solids or negative):
+            raise ValueError("invalid reference solid %d" % solids)
         explorer.Next()
     if closed and (volume == 0 or volume != volume or abs(volume) == float("inf") or area != area or abs(area) == float("inf")):
         closed = 0
@@ -400,8 +411,8 @@ def sew_closed_iges(shape):
     return shape
 
 
-def measure_draft(fmt, src, shape, triangles):
-    solids, closed, volume, area, reason, boxes = solid_summary(shape)
+def measure_draft(fmt, src, shape, triangles, per_body=None):
+    solids, closed, volume, area, reason, boxes = solid_summary(shape, per_body)
     lo, hi = document_box(shape)
     unit, raw = iges_declared(src) if fmt == "iges" else step_declared(src)
     if unit == "" and raw != "":
@@ -422,6 +433,37 @@ def measure_draft(fmt, src, shape, triangles):
     if boxes:
         draft["bodies"] = boxes
     return draft
+
+
+def step_reference(reader, shape, src):
+    """Use only complete, independently measurable solids for the retry."""
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.collections import Sequence_TCollection_AsciiString as Names
+
+    name_warnings = {
+        "Parameter n0.1 (name) not a quoted String",
+        "Parameter n0.1 (property_definition.name) not a quoted String",
+    }
+    if any(text not in name_warnings for text in load_failures(reader)):
+        return None
+    if TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More():
+        return None
+    if not 0 < shape_count(shape, TopAbs_SOLID) <= 1024:
+        return None
+    # Discard any partial triangulation before checking the original B-rep.
+    BRepTools.Clean_s(shape)
+    masses = []
+    draft = measure_draft("step", src, shape, 0, masses)
+    if (draft["null_reason"] or draft["closed_solids"] != draft["solids"]
+            or not draft["declared_unit"] or len(masses) != draft["solids"]):
+        return None
+    lengths = Names()
+    reader.FileUnits(lengths, Names(), Names())
+    if lengths.Length() != 1 or normalize_unit(lengths.Value(1).ToCString()) != draft["declared_unit"]:
+        return None
+    return {"draft": draft, "bodies": masses}
 
 
 def step_styles(doc):
@@ -508,7 +550,7 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=()):
     return offset
 
 
-def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=()):
+def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
@@ -549,7 +591,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                 return EXIT_UNREADABLE
             shape = reader.Reader().OneShape()
         else:
-            reader.TransferRoots()
+            transferred = reader.TransferRoots()
             shape = reader.OneShape()
         if shape.IsNull():
             verdict(fd, "unreadable", "no_shape", load_fails=fails)
@@ -587,13 +629,19 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         if meshed == 0:
             verdict(fd, "empty", "no_triangles", load_fails=fails)
             return EXIT_EMPTY
-        if not done or flags & mesh_failure_mask():
+        if not done or flags & mesh_failure_mask() or meshed != faces:
             sys.stderr.write("cad-mesh: mesher done=%s flags=%d faces=%d meshed=%d\n" % (done, flags, faces, meshed))
-            verdict(fd, "incomplete", "mesh_status", load_fails=fails)
-            return EXIT_UNREADABLE
-        if meshed != faces:
-            sys.stderr.write("cad-mesh: faces=%d meshed=%d\n" % (faces, meshed))
-            verdict(fd, "incomplete", "face_not_triangulated", load_fails=fails)
+            reason = "mesh_status" if not done or flags & mesh_failure_mask() else "face_not_triangulated"
+            reference = None
+            if (allow_step_retry and fmt == "step" and quality == "standard" and not source_colors and not body_indices
+                    and mesh_fd is not None and done and 0 < meshed < faces and expected <= max_triangles
+                    and not flags & IMeshData_Status.IMeshData_UserBreak.value):
+                try:
+                    if transferred == reader.NbRootsForTransfer():
+                        reference = step_reference(reader, shape, src)
+                except Exception as exc:
+                    sys.stderr.write("cad-mesh: no reliable STEP reference: %s\n" % exc)
+            verdict(fd, "incomplete", reason, load_fails=fails, reference=reference)
             return EXIT_UNREADABLE
         if mesh_fd is not None:
             if expected > max_triangles:
@@ -969,6 +1017,7 @@ def main():
     ap.add_argument("--quality", choices=sorted(QUALITY), default="standard")
     ap.add_argument("--measure", default="")
     ap.add_argument("--source-colors", action="store_true")
+    ap.add_argument("--step-reference", action="store_true")
     ap.add_argument("--body-indices", type=json.loads, default=[])
     args = parse_output(ap, sys.argv[1:])
     if (not isinstance(args.body_indices, list) or len(args.body_indices) > 127
@@ -980,7 +1029,7 @@ def main():
         ap.error("source colors require a STEP preview")
     fd = os.dup(1)
     os.dup2(2, 1)
-    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors, args.body_indices)
+    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors, args.body_indices, args.step_reference)
 
 
 if __name__ == "__main__":

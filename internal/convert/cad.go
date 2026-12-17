@@ -83,6 +83,7 @@ var (
 )
 
 type CADConverter struct {
+	stepFallback  bool
 	shaders       *cadShaderSeed
 	Sandbox       *engineSandbox
 	GuardTimeout  time.Duration
@@ -284,15 +285,31 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 	if format == "stl" {
 		args = append(args, "--max-bytes", strconv.Itoa(CADMaxSTLBytes))
 	}
+	allowRetry := c.stepRetryAllowed(format, opts)
+	if allowRetry {
+		args = append(args, "--step-reference")
+	}
 	args = append(args, inPath)
 	timeout := c.meshTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, engine, args...)
-	return classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
+	v, stageErr := classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
+	// Only the helper's deliberate incomplete exit is retryable. In
+	// particular, never restart a killed process or an expired stage.
+	var exitErr *exec.ExitError
+	if allowRetry && errors.As(err, &exitErr) && exitErr.ExitCode() == 2 &&
+		errors.Is(stageErr, ErrCADUnreadable) && stageCtx.Err() == nil && v.canRetryStep() {
+		return c.retryStep(ctx, stageCtx, timeout, jobDir, inPath, mesh, v.StepReference)
+	}
+	return v, stageErr
 }
 
 type cadVerdict struct {
+	StepReference  *cadStepReference `json:"step_reference,omitempty"`
+	StepBodies     []cadStepBody     `json:"step_bodies,omitempty"`
+	retryReference *cadStepReference
+
 	Stage     string `json:"stage"`
 	Verdict   string `json:"verdict"`
 	Reason    string `json:"reason"`
