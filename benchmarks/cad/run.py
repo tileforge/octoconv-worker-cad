@@ -2,35 +2,73 @@
 import argparse
 import csv
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import urlopen
 
 
-REVISION = "544a254e090eaf7bfbb6a9b69e249dc0d3d29d67"
-SOURCE = f"https://raw.githubusercontent.com/FreeCAD/FreeCAD-library/{REVISION}/"
+SOURCES = {
+    "freecad": "FreeCAD/FreeCAD-library/544a254e090eaf7bfbb6a9b69e249dc0d3d29d67",
+    "occt": "a-betenev/opencascade-dataset/d78a7a9e6de57699261fa03641ec1b5bafac39a1",
+}
 
 
-def corpus(directory, download):
+def records():
     with Path(__file__).with_name("models.tsv").open(encoding="utf-8") as manifest:
-        for record in csv.DictReader(manifest, delimiter="\t"):
-            path = directory / record["model"]
-            if download and not path.exists():
-                url = SOURCE + quote(record["path"])
-                with urlopen(url, timeout=60) as response:
-                    data = response.read(4_000_001)
+        return list(csv.DictReader(manifest, delimiter="\t"))
+
+
+def download_verified(record, path, size):
+    source = SOURCES[record["source"]]
+    url = f"https://raw.githubusercontent.com/{source}/{quote(record['path'])}"
+    # Failed or truncated transfers never enter the corpus. Large assemblies
+    # can take minutes to download on a slow connection.
+    for attempt in range(3):
+        try:
+            with urlopen(url, timeout=180) as response:
+                data = response.read(size + 1)
+        except (URLError, TimeoutError, IncompleteRead, ConnectionError) as exc:
+            if attempt == 2 or (isinstance(exc, HTTPError) and exc.code < 500):
+                raise
+        else:
+            if len(data) == size:
                 if hashlib.sha256(data).hexdigest() != record["sha256"]:
                     raise ValueError(f"{path.name}: download checksum mismatch")
                 path.write_bytes(data)
-            if hashlib.sha256(path.read_bytes()).hexdigest() != record["sha256"]:
-                raise ValueError(f"{path.name}: file checksum mismatch")
-            yield path
+                return
+            if attempt == 2:
+                raise ValueError(f"{path.name}: unexpected download size")
+        time.sleep(2**attempt)
+
+
+def corpus(directory, download, start=1, count=None):
+    rows = records()[start - 1:][:count]
+    if start < 1 or not rows or (count is not None and (count < 1 or count != len(rows))):
+        raise ValueError("range outside the manifest")
+    for record in rows:
+        name = record["model"]
+        if not re.fullmatch(r"[0-9]{3}\.(step|stl|iges)", name):
+            raise ValueError(f"invalid model name: {name}")
+        path = directory / name
+        size = int(record["bytes"])
+        if not 0 < size <= 64 * 1024 * 1024:
+            raise ValueError(f"{name}: invalid file size")
+        if download and not path.exists():
+            download_verified(record, path, size)
+        else:
+            with path.open("rb") as stream:
+                if path.stat().st_size != size or hashlib.file_digest(stream, "sha256").hexdigest() != record["sha256"]:
+                    raise ValueError(f"{name}: file checksum mismatch")
+        yield path
 
 
 def rss_kib(session):
@@ -91,6 +129,8 @@ def main():
     parser.add_argument("models", type=Path)
     parser.add_argument("--fetch", action="store_true", help="download and verify the corpus only")
     parser.add_argument("--tool", type=Path)
+    parser.add_argument("--start", type=int, default=1)
+    parser.add_argument("--count", type=int)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--mode", default="realistic", choices=["technical", "realistic"])
     args = parser.parse_args()
@@ -98,7 +138,7 @@ def main():
         args.models.mkdir(parents=True, exist_ok=True)
     elif not args.tool or not args.output:
         parser.error("measurement requires --tool and --output")
-    files = list(corpus(args.models, args.fetch))
+    files = list(corpus(args.models, args.fetch, args.start, args.count))
     if args.fetch:
         print(f"Verified {len(files)} inputs")
         return
