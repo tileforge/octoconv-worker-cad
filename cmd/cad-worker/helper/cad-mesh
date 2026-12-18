@@ -641,6 +641,54 @@ def retry_wire_solids(shape, diag, limit):
     return parts if refined else None
 
 
+def bounded_wire_retry(shape, diag, limit):
+    """Run a speculative OCCT call in a disposable, sandboxed Linux child."""
+    import signal
+    import time
+
+    # The worker reserves time for the original Rust path. Skip speculation
+    # entirely near the cutoff or when called outside a timed worker stage.
+    if time.time() + 3 >= float(os.environ.get("CAD_WIRE_CUTOFF", "0")):
+        return None
+    # The mesh helper is a single-threaded, one-shot process. Inherit the
+    # imported B-rep copy-on-write, leaving the parent's reference untouched.
+    scratch = os.memfd_create("cad-wire-candidate")
+    try:
+        pid = os.fork()
+        if not pid:
+            try:
+                # Use a kernel timer. A Python handler cannot interrupt a
+                # native mesher until the call returns to the interpreter.
+                signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                signal.alarm(2)
+                parts = retry_wire_solids(shape, diag, limit)
+                if not parts:
+                    os._exit(1)
+                with os.fdopen(scratch, "wb") as output:
+                    output.write(json.dumps([len(p) for p in parts]).encode("ascii") + b"\n")
+                    for part in parts:
+                        output.write(part)
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        _, status = os.waitpid(pid, 0)
+        if status != 0:
+            return None
+        import numpy as np
+        with os.fdopen(scratch, "rb", closefd=False) as data:
+            data.seek(0)
+            counts = json.loads(data.readline(16384))
+            if (not 0 < len(counts) <= 1024 or any(type(n) is not int or n < 1 for n in counts)
+                    or sum(counts) > min(limit, 250000)):
+                return None
+            raw = data.read(36 * sum(counts) + 1)
+            if len(raw) != 36 * sum(counts):
+                return None
+            return np.split(np.frombuffer(raw, dtype="<f4").reshape(-1, 3, 3), np.cumsum(counts)[:-1])
+    finally:
+        os.close(scratch)
+
+
 def retry_matches_reference(parts, reference):
     """Apply the display tolerances of checkStepMesh to native OCCT output."""
     import numpy as np
@@ -762,7 +810,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                               | IMeshData_Status.IMeshData_Failure.value)
                 if flags & mesh_failure_mask() == wire_error:
                     try:
-                        parts = retry_wire_solids(shape, diag, max_triangles)
+                        parts = bounded_wire_retry(shape, diag, max_triangles)
                     except Exception as exc:
                         sys.stderr.write("cad-mesh: wire retry unavailable: %s\n" % exc)
                 try:

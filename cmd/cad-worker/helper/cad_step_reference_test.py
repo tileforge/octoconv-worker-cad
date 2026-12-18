@@ -1,10 +1,12 @@
 """The OCCT reference for a retry must describe the entire STEP assembly."""
+import os
 import tempfile
-
-import numpy as np
+import time
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
+
+import numpy as np
 
 from OCP.BRep import BRep_Builder
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeVertex
@@ -54,9 +56,25 @@ def check_wire_retry():
         ref["bodies"][0][field] = original
 
 
+def check_wire_deadline():
+    with patch.dict(os.environ, {"CAD_WIRE_CUTOFF": str(time.time() + 1)}):
+        with patch.object(os, "fork", side_effect=AssertionError("no retry budget")):
+            assert mesh.bounded_wire_retry(None, 1, 10) is None
+
+    def stall(*args):
+        time.sleep(15)
+
+    with patch.dict(os.environ, {"CAD_WIRE_CUTOFF": str(time.time() + 60)}):
+        with patch.object(mesh, "retry_wire_solids", side_effect=stall):
+            start = time.monotonic()
+            assert mesh.bounded_wire_retry(None, 1, 10) is None
+            assert 1.5 < time.monotonic() - start < 6
+
+
 def main():
     check_unit_references()
     check_wire_retry()
+    check_wire_deadline()
     with tempfile.TemporaryDirectory() as tmp:
         src = str(Path(tmp) / "pair.step")
         writer = STEPControl_Writer()

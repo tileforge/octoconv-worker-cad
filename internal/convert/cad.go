@@ -295,6 +295,12 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 	timeout := c.meshTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if allowRetry {
+		// Leave the native retry disabled when the stage cannot reserve at
+		// least 30 seconds for the original recovery path.
+		deadline, _ := stageCtx.Deadline()
+		x.env = append(x.env, "CAD_WIRE_CUTOFF="+strconv.FormatInt(deadline.Add(-30*time.Second).Unix(), 10))
+	}
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, engine, args...)
 	v, stageErr := classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 	// Only the helper's deliberate incomplete exit is retryable. In

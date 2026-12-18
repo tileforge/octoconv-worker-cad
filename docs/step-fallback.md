@@ -21,11 +21,11 @@ Only the optional image includes the unmodified [BREP_kernel 0.39.0](https://cra
 
 ## Selective Open CASCADE retry
 
-With the fallback enabled, one specific partial result gets a native retry before Rust. OCCT must report both a self-intersecting wire and a meshing failure, without any other failure flags. Only incomplete solids receive the fine preset. Complete occurrences retain their existing triangles. A scratch buffer keeps this attempt separate from the VTK output. The native attempt is limited to 250,000 triangles to bound the temporary arrays for edge sorting.
+With the fallback enabled, one specific partial result gets a native retry before Rust. OCCT must report both a self-intersecting wire and a meshing failure, without any other failure flags. Only incomplete solids receive the fine preset. Complete occurrences retain their existing triangles. A short-lived Linux child inherits the already imported B-rep and sandbox. A kernel timer limits its meshing and topology work to two seconds. The helper skips the attempt if the remaining stage deadline cannot accommodate that limit, a one-second margin and a 30-second reserve. Reference measurement and Rust still share the original deadline. A scratch buffer keeps this attempt separate from the VTK output. The native attempt is limited to 250,000 triangles to bound the temporary arrays for edge sorting.
 
 Only triangles with coincident vertices at display precision may be dropped, and every original face must retain triangles. The retry requires closed, consistently oriented edges for each solid. The worker discards the triangulation before computing the reference on the original CAD geometry. It checks the native buffer against each solid's volume, area and bounds and the overall bounds using the display tolerances above. A mismatch leaves the Rust retry available when the reference qualifies. The independent two-kernel analytic comparison still applies to Rust output.
 
-On the Linux arm64 test worker, three warm realistic previews of 105.step had a median of 4.58 s, compared with 17.16 s on the previous Rust path. The 10 solid records and measurements matched. Tessellation changed from 55,024 to 29,670 triangles, so the PNG differs. The remaining four incomplete faces on 145.step still require Rust.
+On the Linux arm64 test worker, three warm realistic previews of 105.step had a median of 4.82 s, compared with 17.16 s on the previous Rust path. The 10 solid records and measurements matched. Tessellation changed from 55,024 to 29,670 triangles, so the PNG differs. The remaining four incomplete faces on 145.step still require Rust.
 
 ## Regression cases
 
