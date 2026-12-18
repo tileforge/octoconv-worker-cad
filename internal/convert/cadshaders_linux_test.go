@@ -27,6 +27,7 @@ func TestCADShaderPreflight(t *testing.T) {
 	}
 	cold := CADConverter{}.WithSandbox(helper)
 	warm := cold
+	warm.WarmMetalShaders = true
 	if err := CADPreflight(t.Context(), &warm); err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +57,11 @@ func TestCADShaderPreflight(t *testing.T) {
 		return data
 	}
 	for name, opts := range map[string]map[string]any{
-		"technical": {"render_mode": "technical"},
-		"realistic": {"render_mode": "realistic"},
-		"anodized":  {"material": "aluminum", "color": "blue", "finish": "anodized", "background": "transparent"},
+		"technical":   {"render_mode": "technical"},
+		"realistic":   {"render_mode": "realistic"},
+		"brushed":     {"material": "copper", "finish": "brushed"},
+		"sandblasted": {"material": "aluminum", "color": "blue", "finish": "sandblasted", "background": "transparent"},
+		"anodized":    {"material": "aluminum", "color": "blue", "finish": "anodized", "background": "transparent"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !bytes.Equal(render(t, cold, opts), render(t, warm, opts)) {

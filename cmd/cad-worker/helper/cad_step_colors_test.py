@@ -64,13 +64,17 @@ def main():
                 assert green.sum() == 2, group
                 group = group[~green]
             assert np.allclose(group, rgb, atol=0.51), group
-        def render(mode, *extra):
+
+        def frame(mode, *extra):
             run("cad-render", "--color", "source", "--render-mode", mode, "--view", "top", "--size", 256, *extra, dst)
             reader = vtkPNGReader()
             reader.SetFileName(str(dst))
             reader.Update()
             pixels = vtk_to_numpy(reader.GetOutput().GetPointData().GetScalars()).reshape(256, 256, -1)
-            return pixels[128, [48, 128, 208], :3].astype(int)
+            return pixels[:, :, :3].astype(int)
+
+        def render(mode, *extra):
+            return frame(mode, *extra)[128, [48, 128, 208]]
 
         for mode in ("technical", "realistic"):
             red, blue, plain = render(mode)
@@ -91,6 +95,20 @@ def main():
             black, blue, copper = render(mode, "--body-surfaces", json.dumps(overrides))
             assert black.max() < 130 and np.ptp(black) < 40, (mode, black)
             assert blue[2] > blue[0] + 45 and copper[0] > copper[2] + 15, (mode, blue, copper)
+
+        # Both metal finishes share shader code. Their uniforms must remain
+        # independent when drawn together, including with STEP colors.
+        overrides = [{"body": 2, "finish": "brushed", "color": "natural"},
+                     {"body": 0, "finish": "sandblasted", "color": "natural"}]
+        mixed = frame("realistic", "--body-surfaces", json.dumps(overrides))
+        for x, directional in ((48, False), (208, True)):
+            patch = mixed[106:150, x - 20:x + 20].mean(axis=2)
+            dy, dx = [np.abs(np.diff(patch, axis=i)).mean() for i in (0, 1)]
+            if directional:
+                assert dy > max(1, 3 * dx), (dx, dy)
+            else:
+                assert min(dx, dy) > 1 and 0.6 < dx / dy < 1.6, (dx, dy)
+        assert mixed[128, 128, 2] > mixed[128, 128, 0] + 45
     print("ok")
 
 

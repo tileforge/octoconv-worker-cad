@@ -331,6 +331,21 @@ func requireCADInchMeasurements(draftPath string) error {
 	return nil
 }
 
+func cadPreflightFixtures(warmMetal bool) []CADOpts {
+	// Keep the baseline sandbox and shader checks for all model workers.
+	// Only the v3 render manifest requires the shared metal grain shader.
+	fixtures := []CADOpts{
+		{Background: CADBackgroundOpq},
+		{Background: CADBackgroundTr, Size: new(cadPreflightFrame)},
+		{RenderMode: "realistic"},
+		{RenderMode: "realistic", Material: "aluminum", Finish: "anodized"},
+	}
+	if warmMetal {
+		fixtures = append(fixtures, CADOpts{RenderMode: "realistic", Finish: CADFinishBrushed})
+	}
+	return fixtures
+}
+
 func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWorkspace, stl, cache string) error {
 	mesh, err := newRenderMesh(w.jobDir)
 	if err != nil {
@@ -357,12 +372,7 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 	}
 	// llvmpipe specialises shaders for the framebuffer. Warm the default
 	// size, including the texture variant used by anodized surfaces.
-	for _, opts := range []CADOpts{
-		{Background: CADBackgroundOpq},
-		{Background: CADBackgroundTr, Size: new(cadPreflightFrame)},
-		{RenderMode: "realistic"},
-		{RenderMode: "realistic", Material: "aluminum", Finish: "anodized"},
-	} {
+	for _, opts := range cadPreflightFixtures(r.WarmMetalShaders) {
 		o := opts.Resolved()
 		name := o.RenderMode + "-" + o.Finish + "-" + o.Background
 		path := filepath.Join(w.jobDir, "preflight-"+name+".png")

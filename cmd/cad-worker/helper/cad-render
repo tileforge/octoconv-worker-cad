@@ -31,6 +31,8 @@ COLORS = {
 FINISHES = {
     "bare": (0.90, 0.32),
     "polished": (0.98, 0.15),
+    "brushed": (0.88, 0.44),
+    "sandblasted": (0.62, 0.72),
     "anodized": (0.76, 0.36),
     "matte_powder_coat": (0.0, 0.83),
 }
@@ -121,11 +123,110 @@ def studio_shader(surf):
         float sky = 0.18 + 0.16 * R.y * R.y;
         sky += 0.70 * pow(max(0.0, dot(R, normalize(vec3(-0.86, -0.55, -0.16)))), mix(18.0, 4.0, roughness));
         sky += 0.82 * pow(max(0.0, dot(R, normalize(vec3(0.90, -0.39, -0.23)))), mix(34.0, 5.0, roughness));
+        #ifdef METAL_GRAIN
+        if (brushedMetal != 0) {
+            // Broaden the studio reflection across the grooves.
+            vec3 across = cross(strokeAxis, N);
+            vec3 panel = normalize(vec3(0.68, 0.45, 0.58));
+            vec3 delta = R - panel;
+            float lateral = dot(delta, across);
+            float lobe = dot(delta, delta) - 0.88 * lateral * lateral;
+            sky += 0.65 * exp(-8.0 * lobe) * dot(across, across);
+        } else {
+            // Abrasive blasting diffuses the studio panels.
+            sky = mix(sky, 0.39, 0.38);
+        }
+        #endif
         vec3 ambient = mix(0.34 * albedo, sky * F0, metallic);
         vec3 shaded = (ambient + Lo) * (0.5 + 0.5 * lit / weights);
         vec3 excess = max(shaded - 0.58, vec3(0.0));
         vec3 capped = min(shaded, vec3(0.58)) + 0.24 * (1.0 - exp(-excess / 0.24));
         gl_FragData[0].rgb = pow(capped, vec3(1.0 / 2.2));
+        #endif
+    """, False)
+
+
+def metal_grain(surf, finish, spans, diag, camera):
+    """Filter a model-space microfacet field before computing the PBR lights."""
+    shaders = surf.GetShaderProperty()
+    uniforms = shaders.GetFragmentCustomUniforms()
+    # The camera targets the center of the model, with the eye on +Z in
+    # view space. Express the three model axes in that frame. Uniforms
+    # keep the shader source identical across sizes, cameras and solids.
+    direction, up, right = camera
+    for name, i in zip(("grainAxis", "grainWidth", "grainDepth"),
+                       sorted(range(3), key=spans.__getitem__, reverse=True)):
+        uniforms.SetUniform3f(name, (right[i], up[i], direction[i]))
+    uniforms.SetUniformf("grainScale", 1.0 / diag)
+    uniforms.SetUniformf("grainDistance", CAMERA_DISTANCE)
+    uniforms.SetUniformi("brushedMetal", int(finish == "brushed"))
+
+    shaders.AddFragmentShaderReplacement("//VTK::Normal::Dec", False, """
+        #define METAL_GRAIN
+        // Hash integer lattice points to repeatable signed slope samples.
+        vec3 grainHash(ivec3 cell) {
+            uvec3 p = uvec3(cell);
+            uint h = (p.x * 1597334677u) ^ (p.y * 3812015801u) ^ (p.z * 2798796415u);
+            h = (h ^ (h >> 16u)) * 2246822519u;
+            h = (h ^ (h >> 13u)) * 3266489917u;
+            h ^= h >> 16u;
+            return vec3(uvec3(h, h >> 10u, h >> 20u) & 1023u) / 511.5 - 1.0;
+        }
+
+        vec3 grainBand(vec3 p, float footprint) {
+            // Attenuate frequencies that a pixel can no longer resolve,
+            // especially in small previews and on grazing surfaces.
+            float fade = 1.0 - smoothstep(0.56, 1.85, footprint);
+            if (fade == 0.0) return vec3(0.0);
+            ivec3 cell = ivec3(floor(p));
+            vec3 t = smoothstep(vec3(0.0), vec3(1.0), fract(p));
+            vec3 layers[2];
+            for (int z = 0; z < 2; z++) {
+                vec3 a = mix(grainHash(cell + ivec3(0,0,z)), grainHash(cell + ivec3(1,0,z)), t.x);
+                vec3 b = mix(grainHash(cell + ivec3(0,1,z)), grainHash(cell + ivec3(1,1,z)), t.x);
+                layers[z] = mix(a, b, t.y);
+            }
+            return fade * mix(layers[0], layers[1], t.z);
+        }
+
+        vec3 grainField(vec3 point, vec3 dx, vec3 dy) {
+            // Narrow, finite strokes for brushing, round pits for blasting.
+            vec3 stretch = (brushedMetal != 0) ? vec3(0.025, 1.0, 1.0) : vec3(1.0);
+            float pixel = max(length(stretch * dx), length(stretch * dy));
+            vec3 p = stretch * point;
+            return 0.35 * grainBand(p * 125.0, pixel * 125.0)
+                 + 0.70 * grainBand(p * 250.0, pixel * 250.0)
+                 + 0.83 * grainBand(p * 620.0, pixel * 620.0)
+                 + 0.91 * grainBand(p * 1350.0, pixel * 1350.0);
+        }
+    """, False)
+    shaders.AddFragmentShaderReplacement("//VTK::UniformFlow::Impl", False, """
+        #ifdef STUDIO_SHADOW
+        mat3 grainFrame = mat3(grainAxis, grainWidth, grainDepth);
+        vec3 centered = vertexVC.xyz * grainScale + vec3(0.0, 0.0, grainDistance);
+        vec3 localPoint = transpose(grainFrame) * centered;
+        vec3 grainDx = dFdx(localPoint);
+        vec3 grainDy = dFdy(localPoint);
+        #endif
+    """, False)
+    shaders.AddFragmentShaderReplacement("//VTK::Normal::Impl", False, """
+        #ifdef STUDIO_SHADOW
+        vec3 grain = grainField(localPoint, grainDx, grainDy);
+        vec3 slopes = (brushedMetal != 0) ? vec3(0.012, 0.083, 0.083) : vec3(0.125);
+        vec3 offset = grainFrame * (slopes * grain);
+        vec3 strokeAxis = grainAxis;
+        // The long axis has no projection on end faces. Blend into strokes
+        // along the next axis without a hard seam on rounded shoulders.
+        float endFace = smoothstep(0.68, 0.96, abs(dot(grainAxis, normalVCVSOutput)));
+        if (brushedMetal != 0 && endFace > 0.0) {
+            vec3 endGrain = grainField(localPoint.yxz, grainDx.yxz, grainDy.yxz);
+            offset = mix(offset, grainFrame * (slopes * endGrain).yxz, endFace);
+            grain = mix(grain, endGrain, endFace);
+            strokeAxis = normalize(mix(grainAxis, grainWidth, endFace));
+        }
+        normalVCVSOutput = normalize(normalVCVSOutput + offset);
+        float grainContrast = (brushedMetal != 0) ? 0.20 : 0.15;
+        diffuseColor = min(vec3(1.0), diffuseColor * (1.0 + grainContrast * grain.z));
         #endif
     """, False)
 
@@ -373,7 +474,7 @@ def automatic_view(poly):
     return best
 
 
-def add_surface(renderer, poly, surface, mode, profile, spans, center, diag):
+def add_surface(renderer, poly, surface, mode, profile, spans, center, diag, camera):
     from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkPolyDataNormals
     from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
@@ -424,6 +525,8 @@ def add_surface(renderer, poly, surface, mode, profile, spans, center, diag):
         prop.SetRoughness(roughness)
         if finish == "anodized":
             anodized_grain(clean.GetOutput(), prop, spans, center, diag)
+        elif finish in ("brushed", "sandblasted"):
+            metal_grain(surf, finish, spans, diag, camera)
         studio_shader(surf)
 
 
@@ -465,7 +568,8 @@ def render(fd, args):
 
     if args.view == "auto":
         args.view = automatic_view(poly)
-    direction, up, right = camera_axes(args.view)
+    camera = camera_axes(args.view)
+    direction, up, right = camera
     corners = list(itertools.product((x0, x1), (y0, y1), (z0, z1)))
     half_w = max(abs(dot(sub(c, center), right)) for c in corners)
     half_h = max(abs(dot(sub(c, center), up)) for c in corners)
@@ -487,7 +591,7 @@ def render(fd, args):
     profile = 2.0 * short_half < pixel_width or subpixel_profile(poly, right, up, pixel_width)
     spans = (x1 - x0, y1 - y0, z1 - z0)
     for part, surface in parts:
-        add_surface(renderer, part, surface, args.render_mode, profile, spans, center, diag)
+        add_surface(renderer, part, surface, args.render_mode, profile, spans, center, diag, camera)
     if not profile and args.render_mode == "technical":
         light = vtkLight()
         light.SetLightTypeToCameraLight()

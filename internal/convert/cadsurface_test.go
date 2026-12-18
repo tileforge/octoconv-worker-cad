@@ -35,6 +35,8 @@ printf '%s\n' 'CADVERDICT {"stage":"render","verdict":"ok","view":"iso","size":1
 		{"finish only", `{"finish":"bare"}`, "realistic steel natural bare"},
 		{"explicit realistic", `{"render_mode":"realistic"}`, "realistic steel natural bare"},
 		{"explicit technical", `{"render_mode":"technical","material":"aluminum","color":"blue","finish":"anodized"}`, "technical aluminum blue anodized"},
+		{"brushed steel", `{"finish":"brushed"}`, "realistic steel natural brushed"},
+		{"blasted copper", `{"material":"copper","finish":"sandblasted","render_mode":"technical"}`, "technical copper natural sandblasted"},
 		{"polished", `{"material":"copper","finish":"polished"}`, "realistic copper natural polished"},
 		{"anodized", `{"material":"aluminum","color":"blue","finish":"anodized"}`, "realistic aluminum blue anodized"},
 		{"powder coat", `{"material":"steel","color":"black","finish":"matte_powder_coat"}`, "realistic steel black matte_powder_coat"},
@@ -93,6 +95,18 @@ func TestSourceColorRequiresSTEP(t *testing.T) {
 		err := ValidateCADApplicability(EngineCAD, OperationRender, format, "png", o)
 		if (err == nil) != (format == "step" || format == "stp") {
 			t.Fatalf("source %s: %v", format, err)
+		}
+	}
+}
+
+func TestMetalFixtureOnlyExtendsModelRenderChecks(t *testing.T) {
+	base, render := cadPreflightFixtures(false), cadPreflightFixtures(true)
+	if len(base) != 4 || len(render) != len(base)+1 || render[len(base)].Finish != CADFinishBrushed {
+		t.Fatalf("unexpected model preflight fixtures: %+v, %+v", base, render)
+	}
+	for i, opts := range base {
+		if opts.Finish == CADFinishBrushed || opts.Finish == CADFinishSandblasted || render[i].Finish != opts.Finish {
+			t.Fatalf("unexpected baseline fixture %d: %+v", i, opts)
 		}
 	}
 }

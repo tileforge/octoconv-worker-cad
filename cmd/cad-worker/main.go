@@ -49,10 +49,19 @@ func main() {
 	if err != nil {
 		log.Fatalf("cad sandbox: %v", err)
 	}
+	dial, err := loadProtocolDial()
+	if err != nil {
+		log.Fatalf("cad protocol: %v", err)
+	}
+	client, err := newProtocolClient(dial)
+	if err != nil {
+		log.Fatalf("cad protocol: %v", err)
+	}
 	preflightCtx, cancelPreflight := context.WithTimeout(ctx, cadPreflightTimeout)
 	stack := os.Getenv("CAD_STACK")
 	switch stack {
 	case "model":
+		conv.WarmMetalShaders = client.supportsMetalFinishes()
 		err = convert.CADPreflight(preflightCtx, &conv)
 	case "drawing":
 		err = convert.CADPreflightDrawing(preflightCtx, conv)
@@ -73,12 +82,8 @@ func main() {
 		convert.Default.Replace(convert.CADDXFRenderConverter{CADConverter: conv})
 	}
 
-	dial, err := loadProtocolDial()
-	if err != nil {
-		log.Fatalf("cad protocol: %v", err)
-	}
 	log.Printf("📐 cad protocol worker starting")
-	if err := runProtocol(ctx, dial); err != nil {
+	if err := runProtocol(ctx, client); err != nil {
 		log.Fatalf("cad protocol: %v", err)
 	}
 }
