@@ -79,17 +79,15 @@ fn ascii(bytes: &[u8], limit: usize) -> Result<Vec<Triangle>, Error> {
     let mut face = [Point::default(); 3];
     let mut vertices = 0;
     let mut facet_start = None;
-    // Solid names are free text, even when they contain STL keywords.
+    // A multiline STL reserves the entire solid header for its name.
+    // Only a single-line file carries geometry on the header itself.
+    let bytes = bytes.trim_ascii();
+    let single_line = !bytes.iter().any(|&b| b == b'\r' || b == b'\n');
     let mut words = bytes
         .split(|&b| b == b'\r' || b == b'\n')
         .map(|line| match words(line).next() {
             Some(tag) if tag.eq_ignore_ascii_case(b"endsolid") => tag,
-            Some(tag)
-                if tag.eq_ignore_ascii_case(b"solid")
-                    && !words(line).any(|w| w.eq_ignore_ascii_case(b"endfacet")) =>
-            {
-                tag
-            }
+            Some(tag) if tag.eq_ignore_ascii_case(b"solid") && !single_line => tag,
             _ => line,
         })
         .flat_map(words);

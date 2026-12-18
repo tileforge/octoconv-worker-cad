@@ -51,7 +51,7 @@ fn ascii_keeps_double_precision_and_accepts_multiple_solids() {
 
 #[test]
 fn accepts_single_line_ascii_but_does_not_join_partial_solids() {
-    let line = "solid box facet normal 0 0 1 outer loop vertex 0 0 0 vertex 1 0 0 vertex 0 1 0 endloop endfacet endsolid box";
+    let line = "solid box facet normal 0 0 1 outer loop vertex 0 0 0 vertex 1 0 0 vertex 0 1 0 endloop endfacet endsolid box\r\n";
     assert_eq!(read::read(Cursor::new(line), 1024, 1).unwrap().len(), 1);
     let broken =
         "solid a\nvertex 0 0 0\nendsolid a\nsolid b\nvertex 1 0 0 vertex 0 1 0\nendsolid b";
@@ -150,4 +150,18 @@ fn reports_each_defect_once_in_wire_order() {
         json!(["stl_open", "stl_non_manifold", "stl_unoriented"])
     );
     assert!(d["area"].is_null() && d["volume"].is_null());
+}
+
+#[test]
+fn multiline_solid_names_never_define_facets() {
+    for name in [
+        "endfacet",
+        "my ENDFACET part",
+        "facet normal vertex endfacet",
+    ] {
+        let text = format!(
+            "solid {name}\r\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid {name}\r\n"
+        );
+        assert_eq!(read::read(Cursor::new(text), 1024, 1).unwrap().len(), 1);
+    }
 }
