@@ -371,6 +371,9 @@ func (p *cadProfile) isFolded(f *CADPixelFacts) bool {
 		cadProfileLeg(p.columnCounts[f.BoxX:f.BoxX+f.BoxW], f.BoxH)
 }
 
+// Distinguish poor coverage from malformed PNGs, clipping and alpha failures.
+var errCADViewCoverage = fmt.Errorf("%w", ErrCADRenderRejected)
+
 func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int, profile *cadProfile) error {
 	if f.Count == 0 {
 		return fmt.Errorf("%w: J1 the frame holds no part pixels", ErrCADRenderRejected)
@@ -387,7 +390,7 @@ func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int,
 		continuous && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long) &&
 		profile.isDiagonal(f, surfacePx, minLength)
 	if float64(long) < minLength && !diagonal {
-		return fmt.Errorf("%w: J2 the long side is %d px of a %d px frame", ErrCADRenderRejected, long, size)
+		return fmt.Errorf("%w: J2 the long side is %d px of a %d px frame", errCADViewCoverage, long, size)
 	}
 	if need := int(cadMarginMin * float64(size)); f.Margin < need {
 		return fmt.Errorf("%w: J3 the margin is %d px, want at least %d", ErrCADRenderRejected, f.Margin, need)
@@ -404,7 +407,7 @@ func cadJudgeFacts(f *CADPixelFacts, size int, background string, surfacePx int,
 	case diagonal || (continuous && aspect < cadThinAspectMax && float64(surfacePx) >= cadThinSurfacePerLongSide*float64(long)):
 		f.Mode = "thin"
 	default:
-		return fmt.Errorf("%w: J4 neither a blob (frac %.4f, visible surface %.4f) nor a thin part (aspect %.4f, %d visible surface pixels)", ErrCADRenderRejected, f.Frac, surfaceFrac, aspect, surfacePx)
+		return fmt.Errorf("%w: J4 neither a blob (frac %.4f, visible surface %.4f) nor a thin part (aspect %.4f, %d visible surface pixels)", errCADViewCoverage, f.Frac, surfaceFrac, aspect, surfacePx)
 	}
 	return cadJudgeAlpha(f, background)
 }
