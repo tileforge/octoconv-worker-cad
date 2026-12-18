@@ -37,10 +37,10 @@ The coverage run used Linux arm64, software Mesa, 1280 px isometric views with d
 
 | Model | Previous fallback median | Candidate median | Candidate runs in seconds |
 | --- | ---: | ---: | --- |
-| 105.step | 17.16 s | 4.44 s | 4.83, 4.43, 4.44 |
+| 105.step | 17.16 s | 4.82 s | 4.85, 4.82, 4.81 |
 | 145.step | 10.54 s | 10.71 s | 10.71, 10.65, 10.88 |
 
-These jobs ran one at a time after preflight in a separate container while the last IGES timeouts were pending. They include the initial OCCT attempt, reference checks, fallback, rendering, annotation and PNG validation. The previous medians are from the [STEP fallback benchmark](../../docs/step-fallback.md). Treat the small timing change on 145.step as inconclusive. Three executions per file do not establish a general performance guarantee.
+These jobs ran one at a time after preflight in a separate container. The initial timing checks overlapped the last IGES timeouts. The 105.step numbers above come from a repeat after adding a separate two-second deadline for selective remeshing. Both 1280 px PNGs and measurement documents for 105.step still matched the archived run. The subsequent thumbnail clearance fix leaves the configured 1280 px stroke clearance unchanged. They include the initial OCCT attempt, reference checks, fallback, rendering, annotation and PNG validation. The previous medians are from the [STEP fallback benchmark](../../docs/step-fallback.md). Treat the small timing change on 145.step as inconclusive. Three executions per file do not establish a general performance guarantee.
 
 ## Original paired results
 
