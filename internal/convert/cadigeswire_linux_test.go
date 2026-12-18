@@ -30,7 +30,8 @@ func TestIGESCurves(t *testing.T) {
 		{"292.iges", nil, nil},
 		{"292.iges", map[string]any{"render_mode": "realistic", "background": "transparent"}, nil},
 		{"264.iges", map[string]any{"size": 256}, nil},
-		{"264.iges", nil, ErrCADRenderRejected},
+		{"264.iges", nil, nil},
+		{"264.iges", map[string]any{"background": "transparent", "render_mode": "realistic", "dimensions": false}, nil},
 		{"257.iges", nil, ErrCADEmptyResult},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
@@ -60,6 +61,9 @@ func TestIGESCurves(t *testing.T) {
 			doc, err := measurements.Validate(raw)
 			if err != nil || doc.Solids == nil || *doc.Solids != 0 || doc.Volume != nil || doc.Area != nil || doc.VolumeNullReason != "no_solids" {
 				t.Fatalf("wire measures: %s %v", raw, err)
+			}
+			if tc.file == "264.iges" && (doc.BBox.Min[2] != 0 || doc.BBox.Max[2] != 0 || doc.BilletVolume != nil) {
+				t.Fatalf("flat contour gained thickness: %s", raw)
 			}
 			d, err := parseCADMeasureDraft(filepath.Join(dir, cadMeasureDraftName))
 			if err != nil || d.Segments < 1 || d.Triangles != 0 {

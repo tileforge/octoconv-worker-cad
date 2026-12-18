@@ -191,7 +191,9 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	model, _, err := cadJudgeFrame(f, *o.Size, o.Background)
 	f.Close()
 	if err != nil {
-		return err
+		if verdict.Segments == 0 || !cadMatchesOutline(model, o.Background, mesh, verdict.Segments, meshBounds, camera.projection) {
+			return err
+		}
 	}
 
 	if *o.Dimensions {
@@ -300,7 +302,7 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 			ErrCADRenderRejected, v.View, v.Size, v.Background, o.View, *o.Size, o.Background)
 	}
 	camera := cadCamera{view: v.View}
-	if *o.Dimensions {
+	if *o.Dimensions || source.segments > 0 {
 		camera.projection, err = parseCADProjection(v.Projection)
 	}
 	return camera, err
