@@ -102,15 +102,11 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		}
 	}
 	st.enter(cadStageMesh)
-	mesh, err := newRenderMesh(jobDir)
-	if err != nil {
-		return fmt.Errorf("cad: create preview mesh: %w", err)
-	}
-	defer mesh.Close()
-	verdict, err := c.previewMeshStage(ctx, jobDir, format, inPath, o, draftPath, mesh)
+	mesh, verdict, err := c.preparePreviewMesh(ctx, jobDir, format, inPath, o, draftPath, parsed.Quality == "")
 	if err != nil {
 		return err
 	}
+	defer mesh.Close()
 	triangles := verdict.Triangles
 	meshBounds, err := validateRenderMesh(mesh, triangles, o.Color == CADColorSource || len(o.BodySurfaces) > 0)
 	if err != nil {
