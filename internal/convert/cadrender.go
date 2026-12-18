@@ -117,6 +117,11 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return err
 	}
 
+	if verdict.retryReference != nil {
+		if err := verdict.saveStepDraft(ctx, mesh, meshBounds, draftPath); err != nil {
+			return err
+		}
+	}
 	draft, err := parseCADMeasureDraft(draftPath)
 	if err != nil {
 		return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, err)

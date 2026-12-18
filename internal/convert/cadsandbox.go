@@ -197,6 +197,11 @@ func requireCADDenied(stage string, err error) error {
 // CADPreflight validates the model sandbox and primes the renderer before
 // the converter is registered. No cache is populated by user requests.
 func CADPreflight(ctx context.Context, c *CADConverter) error {
+	c.stepFallback = false
+	retryStep := os.Getenv("CAD_STEP_FALLBACK") == "1"
+	if retryStep && !c.Sandbox.confines() {
+		return errors.New("STEP fallback requires the CAD sandbox")
+	}
 	if !c.Sandbox.confines() {
 		return nil
 	}
@@ -258,6 +263,11 @@ func CADPreflight(ctx context.Context, c *CADConverter) error {
 	if err := requireCADInchMeasurements(draftPath); err != nil {
 		return err
 	}
+	if retryStep {
+		if err := c.preflightStep(ctx, w.jobDir, inside, outside, draftPath); err != nil {
+			return fmt.Errorf("cad preflight: STEP fallback: %w", err)
+		}
+	}
 	cache := filepath.Join(w.jobDir, ".preflight-shaders")
 	if err := cadPreflightRender(ctx, CADRenderConverter{*c}, w, outInside, cache); err != nil {
 		return err
@@ -283,6 +293,7 @@ func CADPreflight(ctx context.Context, c *CADConverter) error {
 		return err
 	}
 	c.shaders = readCADShaderSeed(cache)
+	c.stepFallback = retryStep
 	return nil
 }
 

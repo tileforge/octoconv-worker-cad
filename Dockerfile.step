@@ -1,0 +1,18 @@
+# Optional model image, based on a model worker built from this checkout.
+ARG MODEL_IMAGE=octoconv-cad-worker:model
+FROM rust:1.100.0-bookworm AS step
+WORKDIR /src
+COPY cmd/cad-step/Cargo.toml cmd/cad-step/Cargo.lock ./
+COPY cmd/cad-step/src ./src
+RUN cargo build --locked --release \
+ && mkdir -p /notices \
+ && for file in /usr/local/cargo/registry/src/*/*/LICENSE*; do \
+      if [ -f "$file" ]; then cp "$file" "/notices/$(basename "$(dirname "$file")")-$(basename "$file")"; fi; \
+    done \
+ && test -s /notices/BREP_kernel-0.39.0-LICENSE.md
+
+FROM ${MODEL_IMAGE}
+COPY --from=step --chmod=0755 /src/target/release/cad-step /usr/local/bin/cad-step
+COPY --from=step /notices/ /usr/local/share/doc/cad-step/licenses/
+ENV CAD_STEP_FALLBACK=1
+USER nobody

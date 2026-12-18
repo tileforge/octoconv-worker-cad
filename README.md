@@ -12,6 +12,8 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. For STL previews the sandboxed Rust helper `cad-stl` reads binary or ASCII triangles and measures the mesh without loading Python or Open CASCADE. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
 
+An [optional model image](docs/step-fallback.md) can retry incomplete STEP previews with a sandboxed Rust tessellator. It validates each solid against Open CASCADE and keeps the original CAD measurements. The regular image leaves this fallback disabled.
+
 STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
 
 Run `cargo test --locked --manifest-path cmd/cad-stl/Cargo.toml` for the parser and measurement tests. To exercise the shared buffer and failure cases in the model image, mount `cmd/cad-worker/helper` at `/helpers` read-only and run `/opt/venv/bin/python -IB /helpers/cad_memory_test.py`.
