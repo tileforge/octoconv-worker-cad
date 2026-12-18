@@ -532,3 +532,33 @@ func TestBodyLabelAvoidsSolidPixels(t *testing.T) {
 		t.Fatal("label allowed on top of body")
 	}
 }
+
+func TestThumbnailKeepsBothOverallDimensions(t *testing.T) {
+	const size = 256
+	mesh := stlBounds{Max: [3]float64{100, 100, 100}}
+	doc := measurements.Document{BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM}
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On a blank square front view only the two shafts reach these
+	// strips. Check a continuous run away from the centered labels.
+	horizontal, vertical := 0, 0
+	for i := size * 3 / 4; i < size; i++ {
+		h, v := 0, 0
+		for j := size / 3; j < size*2/3; j++ {
+			if _, _, _, a := got.At(j, i).RGBA(); a != 0 {
+				h++
+			}
+			if _, _, _, a := got.At(i, j).RGBA(); a != 0 {
+				v++
+			}
+		}
+		horizontal = max(horizontal, h)
+		vertical = max(vertical, v)
+	}
+	if min(horizontal, vertical) < size/4 {
+		t.Fatalf("overall shaft coverage horizontal %d vertical %d", horizontal, vertical)
+	}
+}

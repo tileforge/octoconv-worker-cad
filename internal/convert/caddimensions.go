@@ -443,9 +443,10 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 	label := cadDimensionText(line.Value, face, p.ink)
 	labelWidth := float64(label.Bounds().Dx())
 	space := length - labelWidth
+	extensionGap := size * 0.007
 	strokes := [3]cadStroke{{a, b}}
 	for i, end := range []cadPoint{line.Start, line.End} {
-		strokes[i+1] = cadStroke{end.add(line.Normal.mul(size * 0.007)), end.add(line.Normal.mul(size * (cadDimensionOffset + 0.011)))}
+		strokes[i+1] = cadStroke{end.add(line.Normal.mul(extensionGap)), end.add(line.Normal.mul(size * (cadDimensionOffset + 0.011)))}
 	}
 	sign := 1.0
 	if space < 4*arrow {
@@ -456,6 +457,12 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 	// Reserve the whole annotation before painting. Neither extension lines
 	// nor arrowheads of a later body may cross a higher priority label.
 	padding := int(math.Ceil(arrow * 0.3))
+	clearance := float64(padding)
+	if !secondary {
+		// At thumbnail sizes rounded arrow padding can span the gap
+		// between non-intersecting extensions at a shared corner.
+		clearance = min(clearance, extensionGap/2)
+	}
 	for _, s := range strokes {
 		for _, end := range s {
 			if !image.Pt(int(end[0]), int(end[1])).In(p.safe) {
@@ -463,7 +470,7 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 			}
 		}
 		for _, prior := range p.strokes {
-			if s.near(prior, float64(padding)) {
+			if s.near(prior, clearance) {
 				return false
 			}
 		}
