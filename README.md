@@ -12,7 +12,7 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. STL inputs use their existing triangles. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
 
-During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic, anodized and textured metal previews. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
+During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic and anodized previews. The v3 model render worker also checks and warms the textured metal shader. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
 
 To check the cache in the Linux model image, build the test binary with
 `CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -c -tags cadintegration -o shader.test ./internal/convert`

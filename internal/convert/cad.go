@@ -91,6 +91,8 @@ type CADConverter struct {
 	DXFTimeout    time.Duration
 	DWGTimeout    time.Duration
 	RsvgTimeout   time.Duration
+
+	WarmMetalShaders bool // Only enabled by the matching model render manifest.
 }
 
 func (CADConverter) Pairs() []Pair {

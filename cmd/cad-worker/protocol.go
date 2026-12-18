@@ -285,13 +285,13 @@ func (c *protocolClient) close() {
 	c.fileHTTP.CloseIdleConnections()
 }
 
-func runProtocol(ctx context.Context, dial protocolDial) error {
-	client, err := newProtocolClient(dial)
-	if err != nil {
-		return err
-	}
+func (c *protocolClient) supportsMetalFinishes() bool {
+	return c.operation == convert.OperationRender && c.manifestSHA == schema.ModelRenderDigest()
+}
+
+func runProtocol(ctx context.Context, client *protocolClient) error {
 	defer client.close()
-	err = client.loop(ctx)
+	err := client.loop(ctx)
 	if err == nil || (ctx.Err() != nil && !errors.Is(err, errSessionClosed)) {
 		return nil
 	}

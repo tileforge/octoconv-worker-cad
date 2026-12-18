@@ -98,3 +98,15 @@ func TestSourceColorRequiresSTEP(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalFixtureOnlyExtendsModelRenderChecks(t *testing.T) {
+	base, render := cadPreflightFixtures(false), cadPreflightFixtures(true)
+	if len(base) != 4 || len(render) != len(base)+1 || render[len(base)].Finish != CADFinishBrushed {
+		t.Fatalf("unexpected model preflight fixtures: %+v, %+v", base, render)
+	}
+	for i, opts := range base {
+		if opts.Finish == CADFinishBrushed || opts.Finish == CADFinishSandblasted || render[i].Finish != opts.Finish {
+			t.Fatalf("unexpected baseline fixture %d: %+v", i, opts)
+		}
+	}
+}

@@ -27,6 +27,7 @@ func TestCADShaderPreflight(t *testing.T) {
 	}
 	cold := CADConverter{}.WithSandbox(helper)
 	warm := cold
+	warm.WarmMetalShaders = true
 	if err := CADPreflight(t.Context(), &warm); err != nil {
 		t.Fatal(err)
 	}

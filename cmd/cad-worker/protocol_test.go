@@ -824,3 +824,20 @@ func TestCADHelloAnnouncesOnlyTheBundledModelContract(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalWarmupRequiresModelRenderManifest(t *testing.T) {
+	for _, tc := range []struct {
+		op, digest string
+		want       bool
+	}{
+		{convert.OperationRender, schema.ModelRenderDigest(), true},
+		{convert.OperationRender, "older-manifest", false},
+		{convert.OperationConvert, schema.ModelRenderDigest(), false},
+		{convert.OperationConvert, "convert-manifest", false},
+	} {
+		c := protocolClient{operation: tc.op, manifestSHA: tc.digest}
+		if got := c.supportsMetalFinishes(); got != tc.want {
+			t.Fatalf("%s %q: warmup = %v", tc.op, tc.digest, got)
+		}
+	}
+}
