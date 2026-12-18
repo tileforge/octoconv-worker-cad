@@ -480,6 +480,7 @@ def technical_metal(surf):
     surf.GetProperty().SetInterpolationToPhong()
     surf.GetShaderProperty().AddFragmentShaderReplacement("//VTK::Light::Impl", True, """
         //VTK::Light::Impl
+        // VTK has already reversed normalVCVSOutput for back-facing fragments.
         vec3 n = normalize(normalVCVSOutput);
         // RGB in 8-bit display units. For isometric faces n.z = 1/sqrt(3).
         vec3 tone = vec3(169.55, 166.0, 156.0)

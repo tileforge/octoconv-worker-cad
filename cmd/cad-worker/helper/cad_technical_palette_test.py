@@ -10,9 +10,31 @@ fixtures = runpy.run_path(str(helpers / "cad_auto_view_test.py"))
 box, write, render = (fixtures[k] for k in ("box", "write", "render_with_verdict"))
 
 
+def check_sheet_sides(src, dst):
+    # A two-sided sheet must keep its tone when STEP/STL winding reverses.
+    # Compare only the interior to exclude antialiasing on the silhouette.
+    for slope in (0.0, 0.45):
+        corners = np.array([(x, y, x * slope) for x, y in
+                            ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        sheet = corners[[[0, 1, 2], [0, 2, 3]]]
+        for view in ("top", "bottom", "iso"):
+            samples = []
+            for faces in (sheet, sheet[:, ::-1]):
+                write(src, faces)
+                frame, _ = render(src, dst, "--render-mode", "technical", "--view", view)
+                samples.append(frame[122:134, 122:134, :3])
+            assert samples[0].mean() < 235, (slope, view)
+            np.testing.assert_allclose(samples[0], samples[1], atol=1, err_msg=f"{slope=} {view=}")
+            if slope == 0 and view == "top":
+                top = samples[0]
+            if slope == 0 and view == "bottom":
+                np.testing.assert_allclose(top.mean(axis=(0, 1)), samples[0].mean(axis=(0, 1)), atol=1)
+
+
 def main():
     with tempfile.TemporaryDirectory() as work:
         src, dst = Path(work) / "block.stl", Path(work) / "preview.png"
+        check_sheet_sides(src, dst)
         write(src, box(60, 40, 60))
         default, camera = render(src, dst)
         explicit, other = render(src, dst, "--render-mode", "technical")
