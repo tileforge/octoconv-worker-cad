@@ -562,3 +562,46 @@ func TestThumbnailKeepsBothOverallDimensions(t *testing.T) {
 		t.Fatalf("overall shaft coverage horizontal %d vertical %d", horizontal, vertical)
 	}
 }
+
+func TestTechnicalDimensionPalette(t *testing.T) {
+	const size = 1000
+	mesh := stlBounds{Max: [3]float64{60, 40, 60}}
+	doc := measurements.Document{
+		BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+		Unit: measurements.UnitMM,
+	}
+	for _, mode := range []string{"technical", "realistic"} {
+		t.Run(mode, func(t *testing.T) {
+			opts := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "iso", RenderMode: mode}
+			src := image.NewRGBA(image.Rect(0, 0, size, size))
+			frame, err := cadDimensionImage(src, mesh, doc, opts, 1, testProjection(mesh, opts.View))
+			if err != nil {
+				t.Fatal(err)
+			}
+			blue, dark, title := 0, 0, 0
+			for y := range size {
+				for x := range size {
+					r, g, b, a := frame.At(x, y).RGBA()
+					if a < 0x8000 {
+						continue
+					}
+					if b > r+0x3000 && g > r+0x2000 {
+						blue++
+					}
+					if y < size/10 && r == 66*257 && g == 84*257 && b == 96*257 {
+						title++
+					}
+					if y > size/10 && r == 42*257 && g == 46*257 && b == 48*257 {
+						dark++
+					}
+				}
+			}
+			if mode == "technical" && (blue < 400 || dark < 40 || title < 40) {
+				t.Fatalf("missing technical guides (%d), dimensions (%d) or heading (%d)", blue, dark, title)
+			}
+			if mode == "realistic" && (blue != 0 || dark != 0 || title != 0) {
+				t.Fatal("technical palette leaked into realistic preview")
+			}
+		})
+	}
+}

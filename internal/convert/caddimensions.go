@@ -288,7 +288,15 @@ func cadDimensionImage(
 	defer titleFace.Close()
 	ink := image.NewUniform(color.RGBA{R: 43, G: 57, B: 69, A: 255})
 	pen := cadDimensionPen{image: dst, ink: ink, width: max(1.15, float64(size)/600)}
+	technical := opts.Resolved().RenderMode == "technical"
+	if technical {
+		pen.ink = image.NewUniform(color.RGBA{R: 66, G: 84, B: 96, A: 255})
+	}
 	titleBottom := pen.heading(doc, titleFace)
+	if technical {
+		pen.ink = image.NewUniform(color.RGBA{R: 42, G: 46, B: 48, A: 255})
+		pen.width = max(1.15, float64(size)/690)
+	}
 	frame := cadDimensionFrame(points, opts.View, size, textSize, float64(titleBottom))
 	// The empty camera border can extend into the heading.
 	model := dst.SubImage(image.Rect(0, titleBottom, size, size)).(*image.RGBA)
@@ -296,8 +304,12 @@ func cadDimensionImage(
 	// Prioritise the overall box. Secondary annotations share a small
 	// screen-space budget and must not repeat a visible span on the same axis.
 	var shown [3][]string
+	var guides []cadStroke
 	for _, line := range cadDimensionLines(points.in(frame), doc.BBox) {
 		if pen.dimension(line, face, textSize, false) {
+			if technical {
+				guides = append(guides, cadStroke{line.Start, line.End})
+			}
 			shown[line.axis] = append(shown[line.axis], line.Value)
 		}
 	}
@@ -317,6 +329,7 @@ func cadDimensionImage(
 			}
 		}
 	}
+	pen.drawGuides(guides)
 	return dst, nil
 }
 
@@ -386,6 +399,53 @@ func (p cadDimensionPen) line(a, b cadPoint) {
 	}
 	n := cadPoint{-v[1], v[0]}.mul(p.width / (2 * length))
 	p.polygon(a.add(n), b.add(n), b.add(n.mul(-1)), a.add(n.mul(-1)))
+}
+
+// Guides are optional. Draw them last so they cannot displace a dimension
+// or overprint labels and extension lines of individual bodies.
+func (p *cadDimensionPen) drawGuides(guides []cadStroke) {
+	if len(guides) == 0 {
+		return
+	}
+	size := float64(p.image.Bounds().Dx())
+	radius := max(1.7, size*0.0038)
+	padding := int(math.Ceil(radius))
+	guide := *p
+	guide.ink = image.NewUniform(color.RGBA{R: 95, G: 187, B: 228, A: 255})
+	guide.width = max(1.1, size/835)
+	var corners []cadPoint
+	inside := p.safe.Inset(padding)
+	for _, s := range guides {
+		if !image.Pt(int(s[0][0]), int(s[0][1])).In(inside) ||
+			!image.Pt(int(s[1][0]), int(s[1][1])).In(inside) ||
+			slices.ContainsFunc(p.labels, func(r image.Rectangle) bool { return s.overlaps(r.Inset(-padding)) }) ||
+			slices.ContainsFunc(p.strokes, func(line cadStroke) bool { return s.near(line, 0) }) {
+			continue
+		}
+		guide.line(s[0], s[1])
+		for _, pt := range s {
+			if !slices.Contains(corners, pt) {
+				corners = append(corners, pt)
+			}
+		}
+	}
+	guide.ink = image.NewUniform(color.RGBA{R: 125, G: 141, B: 150, A: 255})
+	for _, pt := range corners {
+		guide.dot(pt, radius)
+	}
+	guide.ink = image.White
+	for _, pt := range corners {
+		guide.dot(pt, radius*0.7)
+	}
+}
+
+func (p cadDimensionPen) dot(center cadPoint, radius float64) {
+	var points [20]cadPoint
+	for i := range points {
+		sine, cosine := math.Sincos(2 * math.Pi * float64(i) / float64(len(points)))
+		points[i] = center.add(cadPoint{cosine, sine}.mul(radius))
+	}
+	p.polygon(points[:]...)
 }
 
 type cadStroke [2]cadPoint
