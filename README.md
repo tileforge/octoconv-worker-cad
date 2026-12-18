@@ -28,6 +28,8 @@ This compares cold and warm PNGs in fresh job directories. The one-shot corpus r
 
 Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
 
+Overall dimensions take priority on the PNG. The worker omits secondary labels that would overlap the part, cross other annotations or repeat a visible span along the same axis. The available image size determines how many secondary labels fit. Body measurements in the JSON document remain complete.
+
 With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. VTK renders the selected view once. The result uses the same camera for the part and the dimension lines. The default remains `iso`.
 
 An explicit mode takes precedence. If you omit it, specifying any material, color, finish or per-body override selects realistic rendering. Both modes support the same views, backgrounds and dimension labels.

@@ -495,3 +495,70 @@ func TestBottomViewProjectsOffsetBody(t *testing.T) {
 	// Looking up with -Y as the camera up vector, X runs right and Y runs down.
 	nearPoint(t, points[0], cadPoint{72, 28})
 }
+
+func TestDimensionStrokeClearance(t *testing.T) {
+	s := cadStroke{{0, 0}, {10, 10}}
+	for _, tc := range []struct {
+		line cadStroke
+		near bool
+	}{
+		{cadStroke{{0, 10}, {10, 0}}, true},
+		{cadStroke{{10, 10}, {20, 10}}, true},
+		{cadStroke{{2, 2}, {6, 6}}, true},
+		{cadStroke{{0, 1}, {10, 11}}, true},
+		{cadStroke{{0, 4}, {6, 10}}, false},
+		{cadStroke{{12, 12}, {13, 13}}, false},
+	} {
+		if s.near(tc.line, 1) != tc.near || tc.line.near(s, 1) != tc.near {
+			t.Fatalf("clearance of %v and %v", s, tc.line)
+		}
+	}
+}
+
+func TestBodyLabelAvoidsSolidPixels(t *testing.T) {
+	patch := image.Rect(2, 2, 12, 12)
+	pen := cadDimensionPen{image: image.NewRGBA(image.Rect(0, 0, 16, 16))}
+	if !pen.clearLabel(patch) {
+		t.Fatal("transparent background blocked label")
+	}
+	for i := range pen.image.Pix {
+		pen.image.Pix[i] = 255
+	}
+	if !pen.clearLabel(patch) {
+		t.Fatal("white background blocked label")
+	}
+	pen.image.Pix[pen.image.PixOffset(6, 6)] = 0
+	if pen.clearLabel(patch) {
+		t.Fatal("label allowed on top of body")
+	}
+}
+
+func TestThumbnailKeepsBothOverallDimensions(t *testing.T) {
+	const size = 256
+	mesh := stlBounds{Max: [3]float64{100, 100, 100}}
+	doc := measurements.Document{BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]}, Unit: measurements.UnitMM}
+	o := CADOpts{Size: new(size), Background: CADBackgroundTr, View: "front"}
+	got, err := cadDimensionImage(image.NewRGBA(image.Rect(0, 0, size, size)), mesh, doc, o, 1, testProjection(mesh, o.View))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On a blank square front view only the two shafts reach these
+	// strips. Check a continuous run away from the centered labels.
+	horizontal, vertical := 0, 0
+	for i := size * 3 / 4; i < size; i++ {
+		h, v := 0, 0
+		for j := size / 3; j < size*2/3; j++ {
+			if _, _, _, a := got.At(j, i).RGBA(); a != 0 {
+				h++
+			}
+			if _, _, _, a := got.At(i, j).RGBA(); a != 0 {
+				v++
+			}
+		}
+		horizontal = max(horizontal, h)
+		vertical = max(vertical, v)
+	}
+	if min(horizontal, vertical) < size/4 {
+		t.Fatalf("overall shaft coverage horizontal %d vertical %d", horizontal, vertical)
+	}
+}
