@@ -16,6 +16,7 @@ import (
 const cadMeasureDraftName = "measure.json"
 
 type cadRenderSource struct {
+	segments       int
 	preflightCache string // Set only for the embedded startup fixture.
 	mesh           *os.File
 	path           string // Standalone renderer and filesystem denial preflight.
@@ -44,6 +45,28 @@ func validateRenderMesh(mesh *os.File, triangles int, withStyles bool) (stlBound
 	}
 	_, bounds, err := scanTriangles(io.NewSectionReader(mesh, 0, int64(triangles)*stride), int64(triangles), stride, 0)
 	return bounds, err
+}
+
+func validatePreviewGeometry(mesh *os.File, v cadVerdict, format string, o CADOpts) (stlBounds, error) {
+	styled := o.Color == CADColorSource || len(o.BodySurfaces) > 0
+	if v.Segments == 0 {
+		return validateRenderMesh(mesh, v.Triangles, styled)
+	}
+	if format != "iges" || v.Triangles != 0 || v.Segments < 1 || v.Segments > 262144 || styled {
+		return stlBounds{}, fmt.Errorf("cad: %w: invalid wire verdict", ErrCADEmptyResult)
+	}
+	if err := sealRenderMesh(mesh); err != nil {
+		return stlBounds{}, err
+	}
+	info, err := mesh.Stat()
+	if err != nil {
+		return stlBounds{}, err
+	}
+	if info.Size() != int64(v.Segments)*24 {
+		return stlBounds{}, fmt.Errorf("cad: %w: invalid segment buffer", ErrCADEmptyResult)
+	}
+	_, box, err := scanPrimitives(io.NewSectionReader(mesh, 0, info.Size()), int64(v.Segments), 24, 0, 2)
+	return box, err
 }
 
 type CADRenderConverter struct{ CADConverter }
@@ -112,7 +135,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return err
 	}
 	triangles := verdict.Triangles
-	meshBounds, err := validateRenderMesh(mesh, triangles, o.Color == CADColorSource || len(o.BodySurfaces) > 0)
+	meshBounds, err := validatePreviewGeometry(mesh, verdict, format, o)
 	if err != nil {
 		return err
 	}
@@ -125,6 +148,18 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	draft, err := parseCADMeasureDraft(draftPath)
 	if err != nil {
 		return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, err)
+	}
+	if draft.Segments != verdict.Segments {
+		return fmt.Errorf("cad: %w: segment count mismatch", ErrCADMeasurementsInvalid)
+	}
+	if verdict.Segments > 0 {
+		if draft.Format != "iges" || draft.Solids == nil || *draft.Solids != 0 || draft.ClosedSolids == nil || *draft.ClosedSolids != 0 ||
+			draft.Volume != nil || draft.Area != nil || draft.NullReason != measurements.ReasonNoSolids {
+			return fmt.Errorf("cad: %w: invalid wire measurements", ErrCADMeasurementsInvalid)
+		}
+		if parsed.View == "" {
+			o.View = CADViewAuto
+		}
 	}
 	if draft.Triangles != triangles {
 		return fmt.Errorf("cad: %w: the measurements count %d triangles, the mesh holds %d", ErrCADMeasurementsInvalid, draft.Triangles, triangles)
@@ -143,7 +178,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageRender)
-	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
+	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh, segments: verdict.Segments}, outPath, o)
 	if err != nil {
 		return err
 	}
@@ -241,6 +276,9 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	if *o.Dimensions {
 		args = append(args, "--compression", "2")
 	}
+	if source.segments > 0 {
+		args = append(args, "--segments", strconv.Itoa(source.segments))
+	}
 	if source.mesh != nil {
 		x.files = []*os.File{source.mesh}
 		args = append(args, "--mesh-fd", "3")
@@ -252,6 +290,9 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	v, err := classifyCADStage(cadStageRender, ctx, stageCtx, timeout, out, cpu, err)
 	if err != nil {
 		return cadCamera{}, err
+	}
+	if v.Segments != source.segments || (v.Segments != 0 && v.Triangles != 0) {
+		return cadCamera{}, fmt.Errorf("cad render: %w: inconsistent segment count", ErrCADRenderRejected)
 	}
 	validView := cadViews[v.View] && v.View != CADViewAuto && (o.View == CADViewAuto || v.View == o.View)
 	if !validView || v.Size != *o.Size || v.Background != o.Background {

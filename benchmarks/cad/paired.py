@@ -50,7 +50,8 @@ def render(proc, source, mode, keep):
                        measurements_sha256=hashlib.sha256(body).hexdigest(),
                        bbox=meta["bbox"], volume=meta["volume"], solids=meta.get("solids"),
                        unit=meta["unit"], area=meta.get("area"), closed_solids=meta.get("closed_solids"),
-                       triangles=draft["triangles"], intermediate_stl=(Path(work) / "mesh.stl").exists())
+                       triangles=draft["triangles"], segments=draft.get("segments", 0),
+                       intermediate_stl=(Path(work) / "mesh.stl").exists())
         except (OSError, ValueError, KeyError, TypeError) as exc:
             row.update(error=str(exc), failed_stage="output")
             return row
