@@ -26,7 +26,9 @@ To check the cache in the Linux model image, build the test binary with
 `/shader.test -test.run '^TestCADShaderPreflight$' -test.v` as the worker user with Landlock enabled.
 This compares cold and warm PNGs in fresh job directories. The one-shot corpus runner skips worker startup and measures cold rendering.
 
-Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses warm neutral metal for bare, natural steel. Isometric views of this surface add soft shading inside holes and recesses. Technical dimensions use charcoal text and pale blue guides along the overall spans when there is room. Other materials, finishes and STEP source colors keep their own shading. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
+Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
+
+In technical mode the default bare steel surface has a warm neutral tint. Isometric views of this surface add soft shading inside holes and recesses. Other materials, finishes and STEP source colors keep their own shading. Charcoal dimension labels and pale blue guides mark the overall spans where space permits.
 
 Overall dimensions take priority on the PNG. The worker omits secondary labels that would overlap the part, cross other annotations or repeat a visible span along the same axis. The available image size determines how many secondary labels fit. Body measurements in the JSON document remain complete.
 
