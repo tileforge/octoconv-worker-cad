@@ -152,7 +152,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 
 	st.enter(cadStageJudge)
 	model, facts, err := readCADPreview(outPath, o)
-	if retryIGESView(format, parsed.View, err, facts, o.Background) {
+	if triangles > 0 && retryIGESView(format, parsed.View, err, facts, o.Background) {
 		camera, model, err = c.recoverIGESView(ctx, renderDeadline, mesh, triangles, meshBounds, jobDir, outPath, o, camera.view, err)
 	}
 	if err != nil {
