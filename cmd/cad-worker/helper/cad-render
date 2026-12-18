@@ -107,13 +107,23 @@ def studio_shader(surf):
         float receiver = exp(-depthC * (sc.z - 0.004));
         float lit = 0.0;
         float weights = 0.0;
+        // In VTK's exponential shadow map the depth ratio is smallest
+        // under a distant blocker. Use a narrower filter near contact.
+        float nearLit = 0.0;
+        float nearWeights = 0.0;
+        float contact = 0.0;
         // Filter visibility on the part, never the projected silhouette or the background.
         for (int i = -3; i <= 3; ++i) {
             for (int j = -3; j <= 3; ++j) {
                 vec2 tap = vec2(i, j);
                 float weight = exp(-0.2 * dot(tap, tap));
                 float depth = texture(shadowMap0, uv + tap * 0.002).r;
-                lit += weight * (depth <= 1.0 ? 1.0 : min(1.0, depth * receiver));
+                float visible = depth <= 1.0 ? 1.0 : min(1.0, depth * receiver);
+                float inner = weight * weight * weight;
+                nearLit += inner * visible;
+                nearWeights += inner;
+                contact += inner * smoothstep(0.04, 0.40, visible) * (1.0 - smoothstep(0.72, 1.0, visible));
+                lit += weight * visible;
                 weights += weight;
             }
         }
@@ -138,7 +148,12 @@ def studio_shader(surf):
         }
         #endif
         vec3 ambient = mix(0.34 * albedo, sky * F0, metallic);
-        vec3 shaded = (ambient + Lo) * (0.5 + 0.5 * lit / weights);
+        // A soft bounce from below keeps downward-facing metal readable.
+        float bounce = 0.055 * max(-R.y, 0.0);
+        ambient += bounce * mix(albedo, F0, metallic);
+        float proximity = contact / nearWeights;
+        float visibility = mix(lit / weights, nearLit / nearWeights, proximity);
+        vec3 shaded = (ambient + Lo) * max(0.38, 0.5 + 0.5 * visibility - 0.32 * proximity);
         vec3 excess = max(shaded - 0.58, vec3(0.0));
         vec3 capped = min(shaded, vec3(0.58)) + 0.24 * (1.0 - exp(-excess / 0.24));
         gl_FragData[0].rgb = pow(capped, vec3(1.0 / 2.2));

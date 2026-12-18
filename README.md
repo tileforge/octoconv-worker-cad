@@ -26,7 +26,7 @@ To check the cache in the Linux model image, build the test binary with
 `/shader.test -test.run '^TestCADShaderPreflight$' -test.v` as the worker user with Landlock enabled.
 This compares cold and warm PNGs in fresh job directories. The one-shot corpus runner skips worker startup and measures cold rendering.
 
-Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows.
+Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows. The shadow filter uses the key light’s depth map to deepen nearby contacts and keep distant shadow edges soft. A subtle lower reflection helps reveal downward-facing metal surfaces.
 
 With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. VTK renders the selected view once. The result uses the same camera for the part and the dimension lines. The default remains `iso`.
 
