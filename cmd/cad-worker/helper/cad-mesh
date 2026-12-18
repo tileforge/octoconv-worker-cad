@@ -388,7 +388,9 @@ def iges_segments(shape, diag, quality, limit):
         edge = TopoDS.Edge(edges.Current())
         edges.Next()
         curve = BRepAdaptor_Curve(edge)
-        samples = GCPnts_TangentialDeflection(curve, angular, linear * diag)
+        # Curves have no interpolated normals. Keep the standard chord
+        # error well below a pixel even on a full-size drawing.
+        samples = GCPnts_TangentialDeflection(curve, angular / 4, linear * diag / 8)
         count = samples.NbPoints()
         if count < 2:
             raise ValueError("empty curve")
