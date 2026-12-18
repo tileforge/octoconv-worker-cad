@@ -16,6 +16,36 @@ The files total 452,759,388 bytes. The sample intentionally includes regression 
 
 Large STEP means at least 5,000,000 bytes. The large assembly subset also requires at least ten occurrences of the STEP token `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (column `nauo`). This is a proxy for assembly structure. A flattened board can have many solids without any such references. The `solids` column comes from the actual measurements.
 
+## STEP assembly timing and IGES coverage
+
+The [paired results](assembly-300.tsv) cover all 300 pinned inputs at 1280 px with dimensions, default view and default quality. The test combined `cee885d` with #38 (`2072c2d`), #39 (`c6fc07e`), #40 (`85cc7b2`), #41 (`1562823`), #43 (`5dbac59`), #44 (`11f41af`) and #45 (`6da7728`). The optional STEP fallback was enabled. Three warm workers per mode shared a Linux ARM64 container limited to seven CPUs and 8 GiB. The final wire check reran both modes for 257, 264 and 292 after the planar bounds correction. The table uses those six replacement attempts.
+
+| Format | [Previous](iges-300.tsv) | Technical | Realistic | Inputs |
+| --- | ---: | ---: | ---: | ---: |
+| STEP | 146 | 146 | 146 | 150 |
+| STL | 100 | 100 | 100 | 100 |
+| IGES | 44 | 46 | 46 | 50 |
+| All | 290 | 292 | 292 | 300 |
+
+All 580 previously successful attempts kept both their PNG and measurement hashes. All 292 successful inputs have the same measurement digest across modes. There were no intermediate STL files. The additional previews cover a verified closed contour (264.iges, 177 segments) and a surface model with two hidden, unbounded reference planes (280.iges, 13 bounded faces, 271 triangles). Neither has a measured volume or area.
+
+The two modes still reject the same eight inputs. STEP 101 and 102 exceed the entity limit. STEP 119 lacks a valid reference for every solid and STEP 120 has import and mesh errors. IGES 253 and 258 contain invalid unmeshed faces. IGES 257 has incomplete transfer. IGES 293 lacks adequate coverage for an overview. No alternate camera was forced for these results.
+
+### Isolated STEP timings
+
+The [36 measurements](step-assembly-timing.tsv) compare the original helper from `cee885d` with parallel measurements from #43. Each version processed six realistic previews sequentially in the same Linux image and CPU budget, three runs per file. The second run reversed file order and tested the candidate first. The values below are median end-to-end times. This experiment isolates the helper from contention between concurrent jobs in the full corpus run.
+
+| STEP | Solids | Original (s) | Parallel (s) | Reduction |
+| --- | ---: | ---: | ---: | ---: |
+| 108 | 138 | 24.11 | 15.52 | 35.6% |
+| 111 | 82 | 16.02 | 11.95 | 25.4% |
+| 103 | 51 | 8.33 | 6.45 | 22.6% |
+| 104 | 219 | 6.34 | 5.44 | 14.2% |
+| 115 | 53 | 7.02 | 6.50 | 7.4% |
+| 114 | 140 | 2.72 | 2.59 | 4.6% |
+
+The sum of the six medians fell from 64.53 to 48.45 seconds (24.9%). For each model all six PNGs and measurement documents matched. The corpus table's `peak_kib` sums process RSS, counting copy-on-write pages repeatedly. In the isolated experiment, sampling `anon + shmem` from cgroup v2 memory.stat every 40 ms gave peak values of 414.0 and 397.9 MiB for the original helper and 489.8 and 485.9 MiB for the candidate in runs two and three. These figures exclude file cache and kernel memory.
+
 ## IGES recovery
 
 The [600 attempts](iges-300.tsv) use worker `cee885d` plus the [camera retry](https://github.com/tileforge/octoconv-worker-cad/pull/38), [draft mesh retry](https://github.com/tileforge/octoconv-worker-cad/pull/39), [small surface refinement](https://github.com/tileforge/octoconv-worker-cad/pull/40) and [curve rendering](https://github.com/tileforge/octoconv-worker-cad/pull/41). The optional STEP fallback was enabled for both the previous verified run and this run.
