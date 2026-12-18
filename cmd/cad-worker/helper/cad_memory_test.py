@@ -16,8 +16,9 @@ HELPERS = Path(__file__).parent
 
 
 def helper(name, *args, fd):
+    cmd = [name] if name == "cad-stl" else [sys.executable, "-IB", str(HELPERS / name)]
     result = subprocess.run(
-        [sys.executable, "-IB", str(HELPERS / name), *map(str, args)],
+        [*cmd, *map(str, args)],
         pass_fds=(fd,), capture_output=True, text=True)
     assert result.returncode == 0, (result.stderr, result.stdout)
     return json.loads(result.stdout.split("CADVERDICT ")[-1])
@@ -35,12 +36,16 @@ def main():
             fd = mesh.fileno()
             helper("cad-mesh", "--format", "step", step, stl, fd=fd)
             assert stl.stat().st_size == 84 + 50 * 12
-            for src, args in [(step, ["--format", "step"]), (stl, ["stats"])]:
+            for src, engine, args in [(step, "cad-mesh", ["--format", "step"]), (stl, "cad-stl", [])]:
                 mesh.seek(0)
                 mesh.truncate()
-                measurement = job / "measure.json"
-                verdict = helper("cad-mesh", *args, "--measure", measurement,
-                                 "--mesh-fd", fd, "--max-triangles", 12, src, fd=fd)
+                measurement = job / f"{engine}.json"
+                args.extend(["--measure", measurement, "--mesh-fd", fd, "--max-triangles", 12])
+                if engine == "cad-stl":
+                    args.extend(["--max-bytes", stl.stat().st_size])
+                verdict = helper(engine, *args, src, fd=fd)
+                draft = json.loads(measurement.read_bytes())
+                assert np.isclose(draft["volume"], 6000) and np.isclose(draft["area"], 2200)
                 assert verdict["triangles"] == 12
                 assert not (job / "mesh.stl").exists()
                 payload = os.pread(fd, 1000, 0)
@@ -62,10 +67,15 @@ def main():
             broken.write_text("solid part\nfacet normal 0 0 1\nouter loop\n"
                               "vertex 1e40 0 0\nvertex 0 1 0\nvertex 1 0 0\n"
                               "endloop\nendfacet\nendsolid part\n")
-            invalid = subprocess.run([sys.executable, "-IB", str(HELPERS / "cad-mesh"), "stats",
-                                      "--measure", str(measurement), "--mesh-fd", str(fd),
-                                      "--max-triangles", "12", str(broken)], pass_fds=(fd,), capture_output=True)
-            assert invalid.returncode == 2 and b"stl_malformed" in invalid.stdout
+            for source, code, reason in [(stl, 4, b"triangle_limit"), (broken, 2, b"stl_malformed")]:
+                mesh.seek(0)
+                mesh.truncate()
+                draft = job / "rejected.json"
+                invalid = subprocess.run(["cad-stl", "--measure", str(draft), "--mesh-fd", str(fd),
+                                          "--max-triangles", "11", "--max-bytes", "1024", str(source)],
+                                         pass_fds=(fd,), capture_output=True)
+                assert invalid.returncode == code and reason in invalid.stdout, invalid
+                assert not draft.exists() and os.fstat(fd).st_size == 0
     print("ok")
 
 

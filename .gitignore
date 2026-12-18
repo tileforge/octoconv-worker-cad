@@ -2,3 +2,4 @@
 *.test
 /bin/
 /cmd/cad-dwg/target/
+/cmd/cad-stl/target/

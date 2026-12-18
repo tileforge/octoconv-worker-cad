@@ -326,12 +326,23 @@ func cadPreflightRender(ctx context.Context, r CADRenderConverter, w preflightWo
 		return err
 	}
 	defer mesh.Close()
-	verdict, err := r.previewMeshStage(ctx, w.jobDir, "stl", stl, CADOpts{Quality: CADQualityStd}, filepath.Join(w.jobDir, "render-measure.json"), mesh)
+	measure := filepath.Join(w.jobDir, "render-measure.json")
+	verdict, err := r.previewMeshStage(ctx, w.jobDir, "stl", stl, CADOpts{Quality: CADQualityStd}, measure, mesh)
 	if err != nil {
 		return err
 	}
 	if _, err := validateRenderMesh(mesh, verdict.Triangles, false); err != nil {
 		return err
+	}
+	draft, err := parseCADMeasureDraft(measure)
+	if err != nil {
+		return fmt.Errorf("cad preflight: read STL measurements: %w", err)
+	}
+	if draft.Format != "stl" || draft.Triangles != cadPreflightTriangles || verdict.Triangles != draft.Triangles ||
+		len(draft.MeshFindings) != 0 || draft.Volume == nil || draft.Area == nil ||
+		math.Abs(*draft.Volume/(25.4*25.4*25.4)-6) > cadPreflightTolerance ||
+		math.Abs(*draft.Area/(25.4*25.4)-22) > cadPreflightTolerance {
+		return errors.New("cad preflight: incorrect STL measurements for the inch fixture")
 	}
 	// llvmpipe specialises shaders for the framebuffer. Warm the default
 	// size, including the texture variant used by anodized surfaces.
@@ -377,6 +388,26 @@ func cadPreflightRenderDenied(ctx context.Context, r CADRenderConverter, w prefl
 	outsideSTL := filepath.Join(w.outsideDir, "out.stl")
 	if err := os.WriteFile(outsideSTL, data, 0o600); err != nil {
 		return fmt.Errorf("cad preflight fixture (outside): %w", err)
+	}
+	mesh, err := newRenderMesh(w.jobDir)
+	if err != nil {
+		return err
+	}
+	defer mesh.Close()
+	measure := filepath.Join(w.jobDir, "neg-measure.json")
+	_, stlErr := r.previewMeshStage(ctx, w.jobDir, "stl", outsideSTL, CADOpts{}, measure, mesh)
+	if err := requireCADDenied("cad stl", stlErr); err != nil {
+		return err
+	}
+	if err := requireDenied(stlErr, measure, nil); err != nil {
+		return fmt.Errorf("the STL stage read a file outside the job directory: %w", err)
+	}
+	info, err := mesh.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != 0 {
+		return errors.New("the denied STL stage wrote mesh data")
 	}
 	size := cadPreflightFrame
 	outPNG := filepath.Join(w.jobDir, "neg.png")

@@ -254,34 +254,41 @@ func (c CADConverter) meshStage(ctx context.Context, jobDir, format, inPath, out
 }
 
 func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPath string, opts CADOpts, measure string, mesh *os.File) (cadVerdict, error) {
-	x, err := c.cadStage(jobDir, cadMeshReadOnly, cadMeshEngines)
+	engine, readOnly := "cad-mesh", cadMeshReadOnly
+	var args []string
+	if format == "stl" {
+		engine, readOnly = "cad-stl", nil
+	} else {
+		args = []string{"--format", format, "--quality", opts.Quality}
+		if opts.usesSourceColors() {
+			args = append(args, "--source-colors")
+		}
+		if len(opts.BodySurfaces) > 0 {
+			indices := make([]int, len(opts.BodySurfaces))
+			for i, s := range opts.BodySurfaces {
+				indices[i] = s.Body
+			}
+			raw, err := json.Marshal(indices)
+			if err != nil {
+				return cadVerdict{}, fmt.Errorf("cad: index body surfaces: %w", err)
+			}
+			args = append(args, "--body-indices", string(raw))
+		}
+	}
+	x, err := c.cadStage(jobDir, readOnly, []string{engine})
 	if err != nil {
 		return cadVerdict{}, err
 	}
 	x.files = []*os.File{mesh}
-	args := []string{"--format", format, "--quality", opts.Quality}
-	if opts.usesSourceColors() {
-		args = append(args, "--source-colors")
-	}
-	if len(opts.BodySurfaces) > 0 {
-		indices := make([]int, len(opts.BodySurfaces))
-		for i, s := range opts.BodySurfaces {
-			indices[i] = s.Body
-		}
-		raw, err := json.Marshal(indices)
-		if err != nil {
-			return cadVerdict{}, fmt.Errorf("cad: index body surfaces: %w", err)
-		}
-		args = append(args, "--body-indices", string(raw))
-	}
+	args = append(args, "--measure", measure, "--mesh-fd", "3", "--max-triangles", strconv.Itoa(CADMaxRenderTriangles))
 	if format == "stl" {
-		args = []string{"stats"}
+		args = append(args, "--max-bytes", strconv.Itoa(CADMaxSTLBytes))
 	}
-	args = append(args, "--measure", measure, "--mesh-fd", "3", "--max-triangles", strconv.Itoa(CADMaxRenderTriangles), inPath)
+	args = append(args, inPath)
 	timeout := c.meshTimeout()
 	stageCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-mesh", args...)
+	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, engine, args...)
 	return classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 }
 

@@ -15,12 +15,19 @@ RUN /opt/venv/bin/python -I -B /tmp/keeplist/vtk_keeplist.py prune \
       --keeplist /tmp/keeplist/vtk-keeplist.txt --site /opt/venv/lib/python3.11/site-packages \
  && rm -rf /tmp/keeplist
 
+FROM rust:1.100.0-bookworm AS stl
+WORKDIR /src/cmd/cad-stl
+COPY cmd/cad-stl/Cargo.toml cmd/cad-stl/Cargo.lock ./
+COPY cmd/cad-stl/src ./src
+RUN cargo build --locked --release
+
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS engine
 ENV DEBIAN_FRONTEND=noninteractive CAD_STACK=model
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 libgl1 libx11-6 libosmesa6 ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=venv /opt/venv /opt/venv
+COPY --from=stl --chmod=0755 /src/cmd/cad-stl/target/release/cad-stl /usr/local/bin/cad-stl
 COPY cmd/cad-worker/helper/cad-mesh /usr/local/bin/cad-mesh
 COPY cmd/cad-worker/helper/cad-guard /usr/local/bin/cad-guard
 COPY cmd/cad-worker/helper/cad-render /usr/local/bin/cad-render

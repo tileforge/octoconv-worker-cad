@@ -10,7 +10,11 @@ The process reads `CAD_STACK` (`model` or `drawing`), `CAD_PROTOCOL_CORE_URL`, `
 
 ## 3D previews
 
-For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. STL inputs use their existing triangles. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
+For PNG jobs the Linux worker shares a private, sealed memory buffer between the mesh and render processes. Open CASCADE supplies the triangles for STEP and IGES. For STL previews the sandboxed Rust helper `cad-stl` reads binary or ASCII triangles and measures the mesh without loading Python or Open CASCADE. The worker verifies the count, coordinates and bounds before VTK maps the buffer. Each stage has its own sandbox and timeout. Explicit conversions to STL still write a binary STL file.
+
+STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
+
+Run `cargo test --locked --manifest-path cmd/cad-stl/Cargo.toml` for the parser and measurement tests. To exercise the shared buffer and failure cases in the model image, mount `cmd/cad-worker/helper` at `/helpers` read-only and run `/opt/venv/bin/python -IB /helpers/cad_memory_test.py`.
 
 During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic and anodized previews. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
 
