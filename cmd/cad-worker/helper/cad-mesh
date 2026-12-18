@@ -537,7 +537,7 @@ def face_styles(shape, doc, body_indices):
         pending.extend(reversed(branch))
 
 
-def write_faces(shape, mesh_fd, count, doc=None, body_indices=()):
+def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=None):
     """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
     import numpy as np
     from OCP.RWMesh import RWMesh_FaceIterator
@@ -551,6 +551,8 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=()):
         offset = 0
         faces = RWMesh_FaceIterator(shape)
         while faces.More():
+            if face_sizes is not None:
+                face_sizes.append(faces.NbTriangles())
             if attributes is not None:
                 face, style = next(attributes)
                 if not face.IsSame(faces.Face()):
@@ -574,6 +576,100 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=()):
             raise ValueError("missing styled mesh face")
         del triangles
     return offset
+
+
+def compact_retry_faces(triangles, face_sizes):
+    """A zero-length edge may disappear at VTK precision. Never drop a face."""
+    import numpy as np
+
+    if (not face_sizes or min(face_sizes) < 1 or sum(face_sizes) != len(triangles)
+            or not np.isfinite(triangles).all()):
+        return None
+    keep = ~(triangles == np.roll(triangles, 1, axis=1)).all(axis=2).any(axis=1)
+    if not np.logical_or.reduceat(keep, np.cumsum([0] + face_sizes[:-1])).all():
+        return None
+    triangles = triangles[keep]
+    index, count = stats_index(triangles.reshape(-1, 3))
+    if stats_edges(index, count) is None:
+        return None
+    return triangles
+
+
+def retry_wire_solids(shape, diag, limit):
+    """Keep the good occurrence meshes and refine only incomplete solids."""
+    import numpy as np
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    # Bound the extra sorting and staging memory. Larger meshes can still
+    # use the normal Rust retry under the worker's full triangle ceiling.
+    remaining = min(limit, 250000)
+    linear, angular = QUALITY["fine"]
+    solids = TopExp_Explorer(shape, TopAbs_SOLID)
+    parts = []
+    refined = False
+    scratch = os.memfd_create("cad-wire-retry")
+    try:
+        while solids.More():
+            if len(parts) >= 1024:
+                return None
+            solid = solids.Current()
+            faces, meshed, count = face_survey(solid)
+            if faces != meshed:
+                BRepTools.Clean_s(solid)
+                retry = BRepMesh_IncrementalMesh(solid, diag * linear, False, angular, False)
+                if not retry.IsDone() or retry.GetStatusFlags() & mesh_failure_mask():
+                    return None
+                refined = True
+                faces, meshed, count = face_survey(solid)
+            if faces != meshed or not 0 < count <= remaining:
+                return None
+            remaining -= count
+            sizes = []
+            if write_faces(solid, scratch, count, face_sizes=sizes) != count or len(sizes) != faces:
+                return None
+            vertices = np.frombuffer(os.pread(scratch, 36 * count, 0), dtype="<f4")
+            triangles = compact_retry_faces(vertices.reshape(-1, 3, 3), sizes)
+            if triangles is None:
+                return None
+            parts.append(triangles)
+            solids.Next()
+    finally:
+        os.close(scratch)
+    return parts if refined else None
+
+
+def retry_matches_reference(parts, reference):
+    """Apply the display tolerances of checkStepMesh to native OCCT output."""
+    import numpy as np
+
+    bodies = reference["draft"]["bodies"]
+    if not parts or len(parts) != len(bodies) or len(parts) != len(reference["bodies"]):
+        return False
+    for triangles, body, mass in zip(parts, bodies, reference["bodies"]):
+        points = triangles.reshape(-1, 3).astype(np.float64)
+        if not retry_bounds_match(points.min(axis=0), points.max(axis=0), body["bbox"]):
+            return False
+        volumes, area = stats_mass(points - points[0])
+        volume = volumes.sum() / 6
+        if not (mass["volume"] > 0 and mass["area"] > 0
+                and abs(volume - mass["volume"]) <= 0.01 * mass["volume"]
+                and abs(area - mass["area"]) <= 0.01 * mass["area"]):
+            return False
+    lo = np.min([t.min(axis=(0, 1)) for t in parts], axis=0)
+    hi = np.max([t.max(axis=(0, 1)) for t in parts], axis=0)
+    return retry_bounds_match(lo, hi, reference["draft"]["bbox"])
+
+
+def retry_bounds_match(lo, hi, box):
+    import numpy as np
+
+    spans = np.subtract(box["max"], box["min"])
+    tolerance = np.minimum(0.1, 0.01 * spans)
+    return ((spans > 0).all() and (np.abs(lo - box["min"]) <= tolerance).all()
+            and (np.abs(hi - box["max"]) <= tolerance).all())
 
 
 def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False):
@@ -640,9 +736,8 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
 
         done, flags, (faces, meshed, expected) = attempt(quality)
-        # Some valid STEP faces fail at the requested deflection. Only retry
-        # a partial mesh on generic failure, never a wire error, interruption
-        # or an already over-budget mesh.
+        # Only generic failures qualify for the whole-shape retry. The
+        # opt-in wire retry below verifies every solid before publication.
         finer = {"draft": "standard", "standard": "fine"}.get(quality)
         if (fmt == "step" and finer and done and 0 < meshed < faces
                 and flags & mesh_failure_mask() == IMeshData_Status.IMeshData_Failure.value
@@ -662,11 +757,36 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             if (allow_step_retry and fmt == "step" and quality == "standard" and not source_colors and not body_indices
                     and mesh_fd is not None and done and 0 < meshed < faces and expected <= max_triangles
                     and not flags & IMeshData_Status.IMeshData_UserBreak.value):
+                parts = None
+                wire_error = (IMeshData_Status.IMeshData_SelfIntersectingWire.value
+                              | IMeshData_Status.IMeshData_Failure.value)
+                if flags & mesh_failure_mask() == wire_error:
+                    try:
+                        parts = retry_wire_solids(shape, diag, max_triangles)
+                    except Exception as exc:
+                        sys.stderr.write("cad-mesh: wire retry unavailable: %s\n" % exc)
                 try:
                     if transferred == reader.NbRootsForTransfer():
                         reference = step_reference(reader, shape, src)
                 except Exception as exc:
                     sys.stderr.write("cad-mesh: no reliable STEP reference: %s\n" % exc)
+                matched = False
+                if reference and parts:
+                    try:
+                        matched = retry_matches_reference(parts, reference)
+                    except Exception as exc:
+                        sys.stderr.write("cad-mesh: no verified wire mesh: %s\n" % exc)
+                if matched:
+                    triangles = sum(map(len, parts))
+                    os.ftruncate(mesh_fd, triangles * 36)
+                    with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
+                        for part in parts:
+                            storage.write(part)
+                    draft = reference["draft"]
+                    draft["triangles"] = triangles
+                    write_draft(measure, draft)
+                    verdict(fd, "ok", "", triangles, fails)
+                    return 0
             verdict(fd, "incomplete", reason, load_fails=fails, reference=reference)
             return EXIT_UNREADABLE
         if mesh_fd is not None:

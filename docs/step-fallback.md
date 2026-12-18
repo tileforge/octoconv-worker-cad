@@ -19,6 +19,14 @@ Only the optional image includes the unmodified [BREP_kernel 0.39.0](https://cra
 4. The worker seals and checks the shared buffer. It compares occurrences in order. Each solid's Rust B-rep volume and area must match OCCT within 0.1%. Signed volume and area independently integrated from its actual display triangles must match OCCT within 1%. Each bound must agree within the smaller of 0.1 mm and 1% of the corresponding axis span, for each solid and for the assembly. These are screening tolerances for previews. They do not establish geometric equivalence. A differently ordered assembly can be refused.
 5. On success the worker preserves OCCT measurements, including the declared unit, solid order and body boxes. Only the triangle count comes from the accepted replacement mesh. The usual VTK renderer and PNG validation still run. A failed check ends the job without a preview or measurement sidecar.
 
+## Selective Open CASCADE retry
+
+With the fallback enabled, one specific partial result gets a native retry before Rust. OCCT must report both a self-intersecting wire and a meshing failure, without any other failure flags. Only incomplete solids receive the fine preset. Complete occurrences retain their existing triangles. A scratch buffer keeps this attempt separate from the VTK output. The native attempt is limited to 250,000 triangles to bound the temporary arrays for edge sorting.
+
+Only triangles with coincident vertices at display precision may be dropped, and every original face must retain triangles. The retry requires closed, consistently oriented edges for each solid. The worker discards the triangulation before computing the reference on the original CAD geometry. It checks the native buffer against each solid's volume, area and bounds and the overall bounds using the display tolerances above. A mismatch leaves the Rust retry available when the reference qualifies. The independent two-kernel analytic comparison still applies to Rust output.
+
+On the Linux arm64 test worker, three warm realistic previews of 105.step had a median of 4.58 s, compared with 17.16 s on the previous Rust path. The 10 solid records and measurements matched. Tessellation changed from 55,024 to 29,670 triangles, so the PNG differs. The remaining four incomplete faces on 145.step still require Rust.
+
 ## Regression cases
 
 Use the same six pinned files as the [300-model comparison](https://github.com/tileforge/octoconv-worker-cad/blob/74be6a4fee327f69bc2c780c7f140a7034f6aa89/benchmarks/cad/models.tsv). The integration test verifies the file hashes before processing them.

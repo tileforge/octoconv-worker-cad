@@ -1,5 +1,7 @@
 """The OCCT reference for a retry must describe the entire STEP assembly."""
 import tempfile
+
+import numpy as np
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
@@ -27,8 +29,34 @@ def check_unit_references():
     assert mesh.length_unit_of(b"\r\n" + inch + mm, b"12") == ("inch", "INCH")
 
 
+def check_wire_retry():
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype="<f4")
+    tet = vertices[[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]]
+    collapsed = np.concatenate([tet, vertices[[[0, 0, 1]]]])
+    assert np.array_equal(mesh.compact_retry_faces(collapsed, [1, 1, 1, 2]), tet)
+    # Removing a duplicate point must never eliminate a whole source face.
+    assert mesh.compact_retry_faces(collapsed, [1] * 5) is None
+    assert mesh.compact_retry_faces(tet[1:], [1] * 3) is None
+    flipped = tet.copy()
+    flipped[0] = flipped[0, ::-1]
+    assert mesh.compact_retry_faces(flipped, [1] * 4) is None
+    box = {"min": [0, 0, 0], "max": [1, 1, 1]}
+    ref = {"draft": {"bbox": box, "bodies": [{"bbox": box}]},
+           "bodies": [{"volume": 1/6, "area": 1.5 + 3**0.5 / 2}]}
+    assert mesh.retry_matches_reference([tet], ref)
+    assert not mesh.retry_matches_reference([tet, tet], ref)
+    assert not mesh.retry_matches_reference([tet + 1], ref)
+    assert not mesh.retry_matches_reference([tet[:, ::-1]], ref)
+    for field in ("volume", "area"):
+        original = ref["bodies"][0][field]
+        ref["bodies"][0][field] *= 1.02
+        assert not mesh.retry_matches_reference([tet], ref)
+        ref["bodies"][0][field] = original
+
+
 def main():
     check_unit_references()
+    check_wire_retry()
     with tempfile.TemporaryDirectory() as tmp:
         src = str(Path(tmp) / "pair.step")
         writer = STEPControl_Writer()
