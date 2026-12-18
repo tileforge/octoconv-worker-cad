@@ -49,12 +49,14 @@ def render(proc, source, mode, keep):
             row.update(png_bytes=len(image), sha256=hashlib.sha256(image).hexdigest(),
                        measurements_sha256=hashlib.sha256(body).hexdigest(),
                        bbox=meta["bbox"], volume=meta["volume"], solids=meta.get("solids"),
+                       unit=meta["unit"], area=meta.get("area"), closed_solids=meta.get("closed_solids"),
                        triangles=draft["triangles"], intermediate_stl=(Path(work) / "mesh.stl").exists())
         except (OSError, ValueError, KeyError, TypeError) as exc:
             row.update(error=str(exc), failed_stage="output")
             return row
         if keep:
             (keep / f"{source.name}.{mode}.png").write_bytes(image)
+            (keep / f"{source.name}.{mode}.json").write_bytes(body)
         return row
 
 
@@ -63,7 +65,7 @@ def main():
     parser.add_argument("models", type=Path)
     parser.add_argument("--tool", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--keep", type=Path, help="directory for successful images")
+    parser.add_argument("--keep", type=Path, help="directory for successful images and measurements")
     parser.add_argument("--start", type=int, default=1, help="first row of the manifest, one-based")
     parser.add_argument("--count", type=int)
     args = parser.parse_args()
