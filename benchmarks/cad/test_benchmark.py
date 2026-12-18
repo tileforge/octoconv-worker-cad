@@ -77,7 +77,12 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(report.summary(results, ["example"]), ["example"])
 
     def test_published_results_cover_both_modes_once(self):
-        with Path(__file__).with_name("results-300.tsv").open(encoding="utf-8") as file:
+        for filename in ("results-300.tsv", "verified-300.tsv"):
+            with self.subTest(filename=filename):
+                self.check_published_results(filename)
+
+    def check_published_results(self, filename):
+        with Path(__file__).with_name(filename).open(encoding="utf-8") as file:
             table = list(csv.DictReader(file, delimiter="\t"))
         expected = [(r["model"], mode) for r in run.records() for mode in report.MODES]
         self.assertEqual([(r["model"], r["mode"]) for r in table], expected)

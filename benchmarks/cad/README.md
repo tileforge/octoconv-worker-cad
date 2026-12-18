@@ -16,7 +16,33 @@ The files total 452,759,388 bytes. The sample intentionally includes regression 
 
 Large STEP means at least 5,000,000 bytes. The large assembly subset also requires at least ten occurrences of the STEP token `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (column `nauo`). This is a proxy for assembly structure. A flattened board can have many solids without any such references. The `solids` column comes from the actual measurements.
 
-## Paired results
+## Verified fallback and rendering regression run
+
+The [new per-attempt results](verified-300.tsv) cover the same inputs as the original run below. The candidate combines [worker main at fa1bd07](https://github.com/tileforge/octoconv-worker-cad/commit/fa1bd07b8959930da4aa722ae889804f3724611b), [selective STEP remeshing](https://github.com/tileforge/octoconv-worker-cad/pull/33), [dimension layout](https://github.com/tileforge/octoconv-worker-cad/pull/34) and [contact shadows](https://github.com/tileforge/octoconv-worker-cad/pull/35). The optional STEP fallback was enabled.
+
+| Format | Original successes | Candidate successes | Inputs |
+| --- | ---: | ---: | ---: |
+| STEP | 144 | 146 | 150 |
+| STL | 100 | 100 | 100 |
+| IGES | 38 | 38 | 50 |
+| Total per mode | 282 | 284 | 300 |
+
+Both modes accepted the same files, with byte-identical measurement documents across modes. No previously successful input failed. OCCT recovered 105.step by refining just the incomplete solid. The Rust retry recovered 145.step. The other 16 failures remained, including the 324 s mesh timeout on 267.iges. The pinned STEP entity limits still rejected 101.step and 102.step.
+
+The [archived measurements](rust/comparison.tsv) provide a numerical check on all 282 common successes. Unit labels, solid counts and volume availability matched. Where volume was present, the maximum relative difference was below 1.2 × 10⁻¹³. Do not expect matching historical file hashes. Measurement JSON changed on 129 models. Counts of triangles changed on 14 STEP and 13 IGES inputs. The historical table does not contain all original body boxes or areas.
+
+The coverage run used Linux arm64, software Mesa, 1280 px isometric views with dimensions and standard mesh quality. The Go benchmark and helpers were built from the combined changes. Each mode used three preflighted worker processes in its own container with seven CPUs and 8 GiB RAM. The two containers overlapped. Jobs took the next input in descending byte order. Peak RSS samples cover a single worker session. Concurrent wall times are unsuitable for latency comparisons with the serial baseline. Use the serial procedure below for isolated comparisons.
+
+### Separate realistic timing checks
+
+| Model | Previous fallback median | Candidate median | Candidate runs in seconds |
+| --- | ---: | ---: | --- |
+| 105.step | 17.16 s | 4.44 s | 4.83, 4.43, 4.44 |
+| 145.step | 10.54 s | 10.71 s | 10.71, 10.65, 10.88 |
+
+These jobs ran one at a time after preflight in a separate container while the last IGES timeouts were pending. They include the initial OCCT attempt, reference checks, fallback, rendering, annotation and PNG validation. The previous medians are from the [STEP fallback benchmark](../../docs/step-fallback.md). Treat the small timing change on 145.step as inconclusive. Three executions per file do not establish a general performance guarantee.
+
+## Original paired results
 
 Worker [6fa5da5](https://github.com/tileforge/octoconv-worker-cad/commit/6fa5da59cedd406fca9eca747fbdd8bcc22fc903) ran serially on Linux arm64 with a seven-CPU limit, 8 GiB of memory, two Mesa threads, software rendering and job directories on tmpfs. Preflight ran once per batch. Each attempt used a fresh job directory, standard mesh quality for STEP and IGES, an isometric camera, white background, 1280 × 1280 PNG, dimensions and default steel. The unit fallback was millimetres. Odd input numbers ran technical first, even numbers realistic first.
 
