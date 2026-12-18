@@ -243,6 +243,7 @@ version = "0.1.0"
 dependencies = [
  "BREP_kernel",
  "libc",
+ "rayon",
  "serde_json",
 ]
 

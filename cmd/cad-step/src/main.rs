@@ -1,5 +1,6 @@
 //! Fallback geometry only. Go verifies the per-body results against Open CASCADE.
 use brep_kernel as kernel;
+use rayon::prelude::*;
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
@@ -29,8 +30,26 @@ fn closed(edges: &mut [(Vertex, Vertex)]) -> bool {
         .all(|group| matches!(group, [(a,b),(c,d)] if a != b && a == d && b == c))
 }
 
+fn measure_bodies(solids: &mut [kernel::BrepSolid]) -> Result<Vec<kernel::MassProperties>> {
+    solids
+        .par_iter_mut()
+        .with_max_len(1)
+        .map(|solid| {
+            let props = kernel::solid_mass_properties(solid).map_err(|_| "mass_properties")?;
+            if !props.volume.is_finite()
+                || props.volume <= 0.
+                || !props.surface_area.is_finite()
+                || props.surface_area <= 0.
+            {
+                return Err("invalid_solid");
+            }
+            Ok(props)
+        })
+        .collect()
+}
+
 fn triangulate(text: &str, limit: usize, count: usize, mut out: impl Write) -> Result<Value> {
-    let report = kernel::import_step_report(text).map_err(|_| "step_import")?;
+    let mut report = kernel::import_step_report(text).map_err(|_| "step_import")?;
     if report.failed != 0
         || report.sheets_skipped != 0
         || report.solids.is_empty()
@@ -39,17 +58,13 @@ fn triangulate(text: &str, limit: usize, count: usize, mut out: impl Write) -> R
     {
         return Err("incomplete_assembly");
     }
+    // The kernel memoizes mass on each solid. Give each task exclusive
+    // access to one solid, then zip the indexed results in occurrence order.
+    // Keep one live tessellation and one triangle budget for the whole job.
+    let masses = measure_bodies(&mut report.solids)?;
     let mut bodies = Vec::with_capacity(count);
     let mut total = 0;
-    for solid in &report.solids {
-        let props = kernel::solid_mass_properties(solid).map_err(|_| "mass_properties")?;
-        if !props.volume.is_finite()
-            || props.volume <= 0.
-            || !props.surface_area.is_finite()
-            || props.surface_area <= 0.
-        {
-            return Err("invalid_solid");
-        }
+    for (solid, props) in report.solids.iter().zip(masses) {
         // Small parts in a large assembly need their own deflection.
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
@@ -157,6 +172,39 @@ mod tests {
     use super::*;
     const STEP: &str =
         include_str!("../../../internal/convert/testdata/cad/synthetic/units_inch.step");
+
+    #[test]
+    fn mass_results_stay_with_their_occurrences() {
+        let mut solids: Vec<_> = [3., 1., 9., 2., 6., 5.]
+            .into_iter()
+            .map(|width| {
+                kernel::make_box_brep(kernel::Vec3::new(0., 0., 0.), width, 2., 4.).unwrap()
+            })
+            .collect();
+        let mut serial = solids.clone();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap();
+        let measured = pool.install(|| measure_bodies(&mut solids)).unwrap();
+        assert_eq!(measured.len(), serial.len());
+        for (solid, actual) in serial.iter_mut().zip(measured) {
+            let expected = kernel::solid_mass_properties(solid).unwrap();
+            assert_eq!(actual.volume.to_bits(), expected.volume.to_bits());
+            assert_eq!(
+                actual.surface_area.to_bits(),
+                expected.surface_area.to_bits()
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_invalid_solid_rejects_the_batch() {
+        let solid = kernel::make_box_brep(kernel::Vec3::new(0., 0., 0.), 1., 2., 4.).unwrap();
+        let mut broken = solid.clone();
+        broken.shells.clear();
+        assert!(measure_bodies(&mut [solid, broken]).is_err());
+    }
 
     #[test]
     fn requires_exactly_two_opposite_edges_after_rounding() {
