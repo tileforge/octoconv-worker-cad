@@ -495,3 +495,40 @@ func TestBottomViewProjectsOffsetBody(t *testing.T) {
 	// Looking up with -Y as the camera up vector, X runs right and Y runs down.
 	nearPoint(t, points[0], cadPoint{72, 28})
 }
+
+func TestDimensionStrokeClearance(t *testing.T) {
+	s := cadStroke{{0, 0}, {10, 10}}
+	for _, tc := range []struct {
+		line cadStroke
+		near bool
+	}{
+		{cadStroke{{0, 10}, {10, 0}}, true},
+		{cadStroke{{10, 10}, {20, 10}}, true},
+		{cadStroke{{2, 2}, {6, 6}}, true},
+		{cadStroke{{0, 1}, {10, 11}}, true},
+		{cadStroke{{0, 4}, {6, 10}}, false},
+		{cadStroke{{12, 12}, {13, 13}}, false},
+	} {
+		if s.near(tc.line, 1) != tc.near || tc.line.near(s, 1) != tc.near {
+			t.Fatalf("clearance of %v and %v", s, tc.line)
+		}
+	}
+}
+
+func TestBodyLabelAvoidsSolidPixels(t *testing.T) {
+	patch := image.Rect(2, 2, 12, 12)
+	pen := cadDimensionPen{image: image.NewRGBA(image.Rect(0, 0, 16, 16))}
+	if !pen.clearLabel(patch) {
+		t.Fatal("transparent background blocked label")
+	}
+	for i := range pen.image.Pix {
+		pen.image.Pix[i] = 255
+	}
+	if !pen.clearLabel(patch) {
+		t.Fatal("white background blocked label")
+	}
+	pen.image.Pix[pen.image.PixOffset(6, 6)] = 0
+	if pen.clearLabel(patch) {
+		t.Fatal("label allowed on top of body")
+	}
+}

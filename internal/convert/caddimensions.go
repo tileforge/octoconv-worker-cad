@@ -29,6 +29,7 @@ type cadDimensionLine struct {
 	Start, End cadPoint
 	Normal     cadPoint
 	Value      string
+	axis       int
 }
 
 const cadMaxBodyDimensions = 12
@@ -95,7 +96,7 @@ func cadDimensionLines(points [8]cadPoint, box measurements.BBox) []cadDimension
 		}
 		lines = append(lines, cadDimensionLine{
 			Start: points[best], End: points[best|(1<<axis)], Normal: normal,
-			Value: cadDimensionNumber(box.Max[axis] - box.Min[axis]),
+			Value: cadDimensionNumber(box.Max[axis] - box.Min[axis]), axis: axis,
 		})
 	}
 	return lines
@@ -292,11 +293,29 @@ func cadDimensionImage(
 	// The empty camera border can extend into the heading.
 	model := dst.SubImage(image.Rect(0, titleBottom, size, size)).(*image.RGBA)
 	draw.ApproxBiLinear.Scale(model, frame, src, src.Bounds(), draw.Over, nil)
+	// Prioritise the overall box. Secondary annotations share a small
+	// screen-space budget and must not repeat a visible span on the same axis.
+	var shown [3][]string
 	for _, line := range cadDimensionLines(points.in(frame), doc.BBox) {
-		pen.dimension(line, face, textSize)
+		if pen.dimension(line, face, textSize, false) {
+			shown[line.axis] = append(shown[line.axis], line.Value)
+		}
 	}
+	budget := min(4, max(1, size/360))
 	for _, line := range cadBodyDimensionLines(bounds, doc, projection, frame, factor) {
-		pen.dimension(line, face, textSize)
+		if len(doc.Bodies) > 3 && math.Hypot(line.End[0]-line.Start[0], line.End[1]-line.Start[1]) < 4*textSize {
+			continue
+		}
+		if slices.Contains(shown[line.axis], line.Value) {
+			continue
+		}
+		if pen.dimension(line, face, textSize, true) {
+			shown[line.axis] = append(shown[line.axis], line.Value)
+			budget--
+			if budget == 0 {
+				break
+			}
+		}
 	}
 	return dst, nil
 }
@@ -385,7 +404,35 @@ func (s cadStroke) overlaps(r image.Rectangle) bool {
 	return math.Abs(n.dot(a)-n.dot(center)) <= extent
 }
 
-func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textSize float64) {
+// Test both screen axes and both stroke normals. This also catches
+// parallel shafts that would print as one thick line after downsampling.
+func (s cadStroke) near(t cadStroke, gap float64) bool {
+	for _, axis := range []cadPoint{{1, 0}, {0, 1}, {s[0][1] - s[1][1], s[1][0] - s[0][0]}, {t[0][1] - t[1][1], t[1][0] - t[0][0]}} {
+		a, b := s[0].dot(axis), s[1].dot(axis)
+		c, d := t[0].dot(axis), t[1].dot(axis)
+		pad := gap * math.Hypot(axis[0], axis[1])
+		if max(a, b)+pad < min(c, d) || max(c, d)+pad < min(a, b) {
+			return false
+		}
+	}
+	return true
+}
+
+// Body labels must fit on the page background, including when the
+// actual model silhouette extends well past a smaller body's bounds.
+func (p cadDimensionPen) clearLabel(rect image.Rectangle) bool {
+	for y := rect.Min.Y; y < rect.Max.Y; y += 2 {
+		for x := rect.Min.X; x < rect.Max.X; x += 2 {
+			c := p.image.RGBAAt(x, y)
+			if c.A > 24 && (c.A < 245 || min(c.R, c.G, c.B) < 245) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textSize float64, secondary bool) bool {
 	size := float64(p.image.Bounds().Dx())
 	offset := line.Normal.mul(size * cadDimensionOffset)
 	a, b := line.Start.add(offset), line.End.add(offset)
@@ -412,12 +459,17 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 	for _, s := range strokes {
 		for _, end := range s {
 			if !image.Pt(int(end[0]), int(end[1])).In(p.safe) {
-				return
+				return false
+			}
+		}
+		for _, prior := range p.strokes {
+			if s.near(prior, float64(padding)) {
+				return false
 			}
 		}
 		for _, occupied := range p.labels {
 			if s.overlaps(occupied.Inset(-padding)) {
-				return
+				return false
 			}
 		}
 	}
@@ -432,8 +484,8 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 		center = center.add(line.Normal.mul(textSize * 0.85))
 		shifts = []float64{0, space / 4, -space / 4, space / 2, -space / 2}
 	}
-	if !p.text(label, center, tangent, shifts) {
-		return
+	if !p.text(label, center, tangent, shifts, secondary) {
+		return false
 	}
 	for _, s := range strokes {
 		p.line(s[0], s[1])
@@ -448,6 +500,7 @@ func (p *cadDimensionPen) dimension(line cadDimensionLine, face font.Face, textS
 		n := line.Normal.mul(arrow * 0.3)
 		p.polygon(end, base.add(n), base.add(n.mul(-1)))
 	}
+	return true
 }
 
 func cadDimensionText(text string, face font.Face, ink image.Image) *image.RGBA {
@@ -459,7 +512,7 @@ func cadDimensionText(text string, face font.Face, ink image.Image) *image.RGBA 
 	return img
 }
 
-func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, shifts []float64) bool {
+func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, shifts []float64, secondary bool) bool {
 	w, h := float64(label.Bounds().Dx()), float64(label.Bounds().Dy())
 	c, s := tangent[0], tangent[1]
 	if c < 0 {
@@ -474,6 +527,9 @@ func (p *cadDimensionPen) text(label *image.RGBA, center, tangent cadPoint, shif
 		padded := rect.Inset(-2)
 		if !rect.In(p.safe) || slices.ContainsFunc(p.labels, padded.Overlaps) ||
 			slices.ContainsFunc(p.strokes, func(line cadStroke) bool { return line.overlaps(padded) }) {
+			continue
+		}
+		if secondary && !p.clearLabel(rect) {
 			continue
 		}
 		p.labels = append(p.labels, rect)
