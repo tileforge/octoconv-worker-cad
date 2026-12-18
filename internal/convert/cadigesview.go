@@ -79,9 +79,12 @@ func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.T
 		return cadCamera{}, nil, err
 	}
 	// A single extra draw shares the original render budget.
-	retryCtx, cancel := context.WithTimeout(ctx, min(time.Until(deadline), 10*time.Second))
+	retryCtx, cancel := context.WithTimeoutCause(ctx, min(time.Until(deadline), 10*time.Second), ErrCADRenderTimeout)
 	defer cancel()
 	view, err := igesCoverageView(retryCtx, mesh, triangles, bounds, previous)
+	if err != nil && retryCtx.Err() != nil {
+		return cadCamera{}, nil, context.Cause(retryCtx)
+	}
 	if err != nil {
 		return cadCamera{}, nil, err
 	}
@@ -92,6 +95,11 @@ func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.T
 	camera, err := c.renderStage(retryCtx, jobDir, cadRenderSource{mesh: mesh}, outPath, opts)
 	if err != nil {
 		os.Remove(outPath)
+		// renderStage sees the retry context as its parent. Preserve the
+		// worker's timeout classification when our own deadline fired.
+		if errors.Is(context.Cause(retryCtx), ErrCADRenderTimeout) && !errors.Is(err, ErrEngineSandboxUnavailable) {
+			return cadCamera{}, nil, fmt.Errorf("cad: IGES view retry: %w", ErrCADRenderTimeout)
+		}
 		return cadCamera{}, nil, err
 	}
 	img, facts, err := readCADPreview(outPath, opts)

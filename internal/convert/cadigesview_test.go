@@ -5,7 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestIGESCoverageUsesOnlyTheSealedTrianglePlane(t *testing.T) {
@@ -67,5 +70,48 @@ func TestIGESViewRetryRequiresCoverageFailureAndUnpinnedView(t *testing.T) {
 	}
 	if retryIGESView("iges", "", errCADViewCoverage, CADPixelFacts{}, CADBackgroundTr) {
 		t.Fatal("missing alpha must not be retried")
+	}
+}
+
+func TestIGESViewDeadlineKeepsRenderTimeout(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "cad-render"), []byte("#!/bin/sh\nexec /bin/sleep 15\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	mesh, err := newRenderMesh(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mesh.Close()
+	if err := binary.Write(mesh, binary.LittleEndian, []float32{0, 0, 0, 0, 8, 0, 0, 0, 10}); err != nil {
+		t.Fatal(err)
+	}
+	box, err := validateRenderMesh(mesh, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		delay  time.Duration
+		cancel bool
+		want   error
+	}{
+		{100 * time.Millisecond, false, ErrCADRenderTimeout},
+		{-time.Second, false, ErrCADRenderTimeout},
+		{time.Second, true, context.Canceled},
+	} {
+		dst := filepath.Join(dir, "view.png")
+		if err := os.WriteFile(dst, []byte("first"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		if tc.cancel {
+			cancel()
+		}
+		_, _, err := (CADRenderConverter{}).recoverIGESView(ctx, time.Now().Add(tc.delay), mesh, 1, box, dir, dst, CADOpts{}.Resolved(), "iso", errCADViewCoverage)
+		cancel()
+		if !errors.Is(err, tc.want) {
+			t.Errorf("got %v, want %v", err, tc.want)
+		}
 	}
 }
