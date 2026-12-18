@@ -71,7 +71,46 @@ def check_wire_deadline():
             assert 1.5 < time.monotonic() - start < 6
 
 
+def check_assembly_measurements():
+    builder = BRep_Builder()
+    assembly = TopoDS_Compound()
+    builder.MakeCompound(assembly)
+    for i in range(19):
+        builder.Add(assembly, BRepPrimAPI_MakeBox(gp_Pnt(10*i, 0, 0), i+1, 2, 3).Shape())
+    serial = mesh.solid_summary(assembly)
+    assert serial[0:2] == (19, 19)
+    assert mesh.step_reference_box(assembly, serial[-1]) == mesh.document_box(assembly)
+    with patch.object(os, "sched_getaffinity", return_value=set(range(8))):
+        with patch.object(os, "fork", wraps=os.fork) as fork:
+            assert mesh.solid_summary(assembly, parallel=True) == serial
+            assert fork.call_count == 3
+        with patch.object(os, "fork", side_effect=OSError):
+            assert mesh.solid_summary(assembly, parallel=True) == serial
+        with patch.object(mesh, "ASSEMBLY_BATCH", 18), patch.object(os, "fork", side_effect=AssertionError):
+            assert mesh.solid_summary(assembly, parallel=True) == serial
+
+    def mixed(i):
+        return i % 3 + 1, [i, 0, 0], [i+1, 1, 1], float(i), 2.0
+
+    with patch.object(mesh, "measure_solid", side_effect=mixed):
+        assert list(mesh.parallel_measurements(range(19), 4)) == [mixed(i) for i in range(19)]
+
+    def fail_child(i):
+        if i == 1:
+            raise ValueError("child error")
+        return mixed(i)
+
+    with patch.object(mesh, "measure_solid", side_effect=fail_child):
+        try:
+            list(mesh.parallel_measurements(range(19), 4))
+        except ValueError as exc:
+            assert "process failed" in str(exc)
+        else:
+            raise AssertionError("incomplete assembly was accepted")
+
+
 def main():
+    check_assembly_measurements()
     check_unit_references()
     check_wire_retry()
     check_wire_deadline()

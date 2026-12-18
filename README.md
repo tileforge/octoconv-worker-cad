@@ -14,6 +14,8 @@ For PNG jobs the Linux worker shares a private, sealed memory buffer between the
 
 An [optional model image](docs/step-fallback.md) can retry incomplete STEP previews with a sandboxed Rust tessellator. It validates each solid against Open CASCADE and keeps the original CAD measurements. The regular image leaves this fallback disabled.
 
+For STEP previews with 16 through 1,024 solids, the Linux helper can measure up to four bodies concurrently, including one in the parent process. It combines the results in source order. Assemblies with free faces, edges or points still need a separate pass for overall bounds.
+
 STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
 
 Run `cargo test --locked --manifest-path cmd/cad-stl/Cargo.toml` for the parser and measurement tests. To exercise the shared buffer and failure cases in the model image, mount `cmd/cad-worker/helper` at `/helpers` read-only and run `/opt/venv/bin/python -IB /helpers/cad_memory_test.py`.

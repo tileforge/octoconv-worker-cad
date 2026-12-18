@@ -267,49 +267,122 @@ def applied_factor(fmt, unit, raw):
     return MM_PER_UNIT[unit]
 
 
-def solid_summary(shape, per_body=None):
+# The record status distinguishes missing data (zero-filled memory) from
+# an open shell or an invalid solid, both supported by the sidecar schema.
+SOLID_VALID, SOLID_OPEN, SOLID_INVALID = 1, 2, 3
+ASSEMBLY_BATCH = 1024
+
+
+def solid_occurrences(shape):
+    from OCP.TopAbs import TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
+    while explorer.More():
+        yield explorer.Current()
+        explorer.Next()
+
+
+def measure_solid(solid):
     from OCP.BRep import BRep_Tool
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
-    from OCP.TopAbs import TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopAbs import TopAbs_SHELL
     from OCP.TopExp import TopExp_Explorer
 
+    lo, hi = document_box(solid)
+    shells = TopExp_Explorer(solid, TopAbs_SHELL)
+    while shells.More():
+        if not BRep_Tool.IsClosed_s(shells.Current()):
+            return SOLID_OPEN, lo, hi, 0.0, 0.0
+        shells.Next()
+    if not BRepCheck_Analyzer(solid).IsValid():
+        return SOLID_INVALID, lo, hi, 0.0, 0.0
+    props, sprops = GProp_GProps(), GProp_GProps()
+    BRepGProp.VolumeProperties_s(solid, props)
+    BRepGProp.SurfaceProperties_s(solid, sprops)
+    return SOLID_VALID, lo, hi, props.Mass(), sprops.Mass()
+
+
+def parallel_measurements(solids, workers):
+    """Share the imported shape copy-on-write and return ordered numeric results."""
+    import struct
+
+    record = struct.Struct("<B8d")
+    children = []
+    # Each lane owns disjoint slots. The parent also measures a lane.
+    with mmap.mmap(-1, record.size * len(solids), flags=mmap.MAP_SHARED) as buffer:
+        def process(lane):
+            for i in range(lane, len(solids), workers):
+                state, lo, hi, volume, area = measure_solid(solids[i])
+                record.pack_into(buffer, i * record.size, state, *lo, *hi, volume, area)
+
+        try:
+            for lane in range(1, workers):
+                try:
+                    pid = os.fork()
+                except OSError:
+                    # A restricted process quota must not lose occurrences.
+                    process(lane)
+                    continue
+                if not pid:
+                    try:
+                        process(lane)
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(1)
+                children.append(pid)
+            process(0)
+        finally:
+            statuses = [os.waitpid(pid, 0)[1] for pid in children]
+        if any(statuses):
+            raise ValueError("assembly measurement process failed")
+        for i in range(len(solids)):
+            state, *values = record.unpack_from(buffer, i * record.size)
+            if state not in (SOLID_VALID, SOLID_OPEN, SOLID_INVALID):
+                raise ValueError("missing assembly measurement")
+            yield state, values[:3], values[3:6], values[6], values[7]
+
+
+def solid_measurements(shape, parallel):
+    solids = solid_occurrences(shape)
+    if parallel and sys.platform == "linux":
+        from itertools import chain, islice
+
+        batch = list(islice(solids, ASSEMBLY_BATCH + 1))
+        if 16 <= len(batch) <= ASSEMBLY_BATCH:
+            try:
+                workers = min(4, len(os.sched_getaffinity(0)))
+            except OSError:
+                workers = 1
+            if workers > 1:
+                yield from parallel_measurements(batch, workers)
+                return
+        solids = chain(batch, solids)
+    for solid in solids:
+        yield measure_solid(solid)
+
+
+def solid_summary(shape, per_body=None, parallel=False):
     solids = closed = open_solids = 0
     volume = area = 0.0
     negative = False
     boxes = []
-    explorer = TopExp_Explorer(shape, TopAbs_SOLID)
-    while explorer.More():
-        solid = explorer.Current()
+    for state, lo, hi, mass, surface in solid_measurements(shape, parallel):
         solids += 1
-        lo, hi = document_box(solid)
         boxes.append({"bbox": {"min": lo, "max": hi}})
-        shells_closed = True
-        shells = TopExp_Explorer(solid, TopAbs_SHELL)
-        while shells.More():
-            shells_closed = shells_closed and BRep_Tool.IsClosed_s(shells.Current())
-            shells.Next()
-        if not shells_closed:
+        if state == SOLID_OPEN:
             open_solids += 1
-        elif BRepCheck_Analyzer(solid).IsValid():
+        elif state == SOLID_VALID:
             closed += 1
-            props = GProp_GProps()
-            BRepGProp.VolumeProperties_s(solid, props)
-            mass = props.Mass()
             volume += mass
-            if mass < 0:
-                negative = True
-            sprops = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(solid, sprops)
-            area += sprops.Mass()
+            negative |= mass < 0
+            area += surface
             if per_body is not None:
-                per_body.append({"volume": mass, "area": sprops.Mass()})
-        # A retry needs every occurrence. Stop as soon as a body cannot
-        # be validated, even in an assembly with hundreds of later parts.
+                per_body.append({"volume": mass, "area": surface})
         if per_body is not None and (closed != solids or negative):
             raise ValueError("invalid reference solid %d" % solids)
-        explorer.Next()
     if closed and (volume == 0 or volume != volume or abs(volume) == float("inf") or area != area or abs(area) == float("inf")):
         closed = 0
     reason = ""
@@ -415,13 +488,12 @@ def sew_closed_iges(shape):
 
 def step_reference_box(shape, boxes):
     """Combine exact solid bounds only when they cover every primitive."""
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_SOLID, TopAbs_VERTEX
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
     from OCP.TopExp import TopExp_Explorer
 
-    # step_reference already excludes loose faces. Free wires or points can
-    # still extend the document beyond the solid boxes.
+    # A free face, wire or vertex may extend beyond the solid boxes.
     if not boxes or any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
-                        for kind in (TopAbs_EDGE, TopAbs_VERTEX)):
+                        for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)):
         return document_box(shape)
     lo = [min(body["bbox"]["min"][axis] for body in boxes) for axis in range(3)]
     hi = [max(body["bbox"]["max"][axis] for body in boxes) for axis in range(3)]
@@ -430,9 +502,10 @@ def step_reference_box(shape, boxes):
     return lo, hi
 
 
-def measure_draft(fmt, src, shape, triangles, per_body=None):
-    solids, closed, volume, area, reason, boxes = solid_summary(shape, per_body)
-    lo, hi = step_reference_box(shape, boxes) if per_body is not None else document_box(shape)
+def measure_draft(fmt, src, shape, triangles, per_body=None, parallel=False):
+    solids, closed, volume, area, reason, boxes = solid_summary(shape, per_body, parallel)
+    reuse_bounds = per_body is not None or (parallel and fmt == "step" and solids > 1)
+    lo, hi = step_reference_box(shape, boxes) if reuse_bounds else document_box(shape)
     unit, raw = iges_declared(src) if fmt == "iges" else step_declared(src)
     if unit == "" and raw != "":
         sys.stderr.write("cad-mesh: unit text not in vocabulary: %s\n" % raw)
@@ -837,6 +910,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                     return 0
             verdict(fd, "incomplete", reason, load_fails=fails, reference=reference)
             return EXIT_UNREADABLE
+        draft = None
         if mesh_fd is not None:
             if expected > max_triangles:
                 verdict(fd, "too_complex", "triangle_limit", expected, fails)
@@ -844,6 +918,15 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             if expected == 0:
                 verdict(fd, "empty", "no_triangles", load_fails=fails)
                 return EXIT_EMPTY
+            # Measure while the helper is single-threaded, before write_faces
+            # imports NumPy. Keep the draft private until the mesh is complete.
+            if fmt == "step" and measure:
+                try:
+                    draft = measure_draft(fmt, src, shape, expected, parallel=True)
+                except Exception as exc:
+                    sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
+                    verdict(fd, "unreadable", "measure_failed", load_fails=fails)
+                    return EXIT_UNREADABLE
             triangles = write_faces(shape, mesh_fd, expected, doc, body_indices)
             if triangles != expected:
                 verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
@@ -865,7 +948,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                 return EXIT_UNREADABLE
         if measure:
             try:
-                write_draft(measure, measure_draft(fmt, src, shape, triangles))
+                write_draft(measure, draft or measure_draft(fmt, src, shape, triangles))
             except Exception as exc:
                 sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
                 verdict(fd, "unreadable", "measure_failed", load_fails=fails)
