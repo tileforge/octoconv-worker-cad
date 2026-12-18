@@ -143,8 +143,8 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, err)
 	}
 
-	st.enter(cadStageRender)
 	renderDeadline := time.Now().Add(c.renderTimeout())
+	st.enter(cadStageRender)
 	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
 	if err != nil {
 		return err
