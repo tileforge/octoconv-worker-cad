@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+  <title id="title">OctoConv CAD previews and measurements</title>
+  <desc id="desc">The sample STEP file produces a PNG preview and JSON measurements. The block measures 2 by 3 by 1 inches.</desc>
+  <rect width="100%" height="100%" rx="24" fill="#101A22"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+    <text x="56" y="65" font-size="20" letter-spacing="2" fill="#79D5BC">STEP · IGES · STL</text>
+    <text x="54" y="148" font-size="72" font-weight="700" fill="#F2F5F4">Preview</text>
+    <text x="54" y="226" font-size="72" font-weight="700" fill="#F2F5F4">and measure</text>
+    <text x="56" y="300" font-size="24" fill="#A8B9C4">PNG preview + JSON measurements</text>
+    <path d="M560 48v264" stroke="#32434E" stroke-width="1.5"/>
+  </g>
+  <g transform="translate(712 43)">
+    <g stroke="#B7EFE0" stroke-width="2" stroke-linejoin="round">
+      <path d="M0 104 180 0 300 69 120 173Z" fill="#79D5BC"/>
+      <path d="M0 104 120 173V242L0 173Z" fill="#458A80"/>
+      <path d="M120 173 300 69V138L120 242Z" fill="#28575A"/>
+    </g>
+    <g fill="none" stroke="#79D5BC" stroke-width="1.8" stroke-linecap="round">
+      <path d="M-6 177 -52 204M126 246l46 27M114 246l-46 27M306 142l46 27M306 73l46 26"/>
+      <path d="M-40 196l33 19m54 31 33 19M160 265l63-36m54-32 63-36M340 92v69"/>
+      <path d="M-40 190v12M80 259v12M160 259v12M340 155v12M334 89l12 6"/>
+    </g>
+    <g fill="#F2F5F4" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" text-anchor="middle">
+      <text transform="translate(20 231) rotate(30)" y="7">2 in</text>
+      <text transform="translate(250 213) rotate(-30)" y="7">3 in</text>
+      <text x="381" y="134">1 in</text>
+    </g>
+  </g>
+</svg>
