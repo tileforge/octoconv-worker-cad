@@ -12,14 +12,16 @@ The experiment uses at most four threads. The cutoff of eight rows and more than
 
 ## Reproduce
 
-Run from the repository root with Python 3.11 or later and Docker BuildKit. The input hashes come from [models.tsv](../models.tsv). An existing corpus directory works too.
+Run from the repository root with Python 3.11 or later and Docker BuildKit. The input hashes come from [models.tsv](../models.tsv). The commands grant the container user `nobody` read access to the six public fixtures in a fresh temporary directory. To reuse an existing read-only corpus, set `models` to its absolute path and skip the download and permission steps.
 
 ```sh
 set -eu
 models="$(mktemp -d)"
 for id in 108 111 103 104 115 114; do
   python3 benchmarks/cad/run.py "$models" --fetch --start "$id" --count 1
+  chmod 0644 "$models/$id.step"
 done
+chmod 0755 "$models"
 
 docker build --target engine -t octoconv-cad-worker:model .
 docker build -f benchmarks/cad/step-transfer/Dockerfile \
