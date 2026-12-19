@@ -56,8 +56,10 @@ def box_diag(box):
     return ((hi.X() - lo.X()) ** 2 + (hi.Y() - lo.Y()) ** 2 + (hi.Z() - lo.Z()) ** 2) ** 0.5
 
 
-def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED, reference=None):
+def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED, reference=None, segments=0):
     obj = {"stage": "mesh", "verdict": verdict_name, "reason": reason, "triangles": triangles, "load_fails": load_fails}
+    if segments:
+        obj["segments"] = segments
     if reference is not None:
         obj["step_reference"] = reference
     os.write(fd, ("CADVERDICT " + json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii"))
@@ -506,6 +508,45 @@ def shape_count(shape, kind):
         count += 1
         explorer.Next()
     return count
+
+
+def iges_segments(shape, diag, quality, limit):
+    """Sample real edges for wire-only IGES inputs. No face is invented."""
+    import struct
+    from OCP.BRepAdaptor import BRepAdaptor_Curve
+    from OCP.GCPnts import GCPnts_TangentialDeflection
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_VERTEX
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    if TopExp_Explorer(shape, TopAbs_VERTEX, TopAbs_EDGE).More():
+        raise ValueError("isolated vertices")
+    linear, angular = QUALITY[quality]
+    data = bytearray()
+    edges = TopExp_Explorer(shape, TopAbs_EDGE)
+    while edges.More():
+        edge = TopoDS.Edge(edges.Current())
+        edges.Next()
+        curve = BRepAdaptor_Curve(edge)
+        # Curves have no interpolated normals. Keep the standard chord
+        # error well below a pixel even on a full-size drawing.
+        samples = GCPnts_TangentialDeflection(curve, angular / 4, linear * diag / 8)
+        count = samples.NbPoints()
+        if count < 2:
+            raise ValueError("empty curve")
+        if len(data) // 24 + count - 1 > min(limit, 262144):
+            raise OverflowError("too many segments")
+        previous = struct.pack("<3f", *samples.Value(1).Coord())
+        start = len(data)
+        for index in range(2, count + 1):
+            point = struct.pack("<3f", *samples.Value(index).Coord())
+            if previous != point:
+                data.extend(previous)
+                data.extend(point)
+                previous = point
+        if len(data) == start:
+            raise ValueError("collapsed curve")
+    return data
 
 
 def sew_closed_iges(shape):
@@ -1041,6 +1082,24 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             verdict(fd, "empty", "zero_size", load_fails=fails)
             return EXIT_EMPTY
         if fmt == "iges":
+            from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+            if (mesh_fd is not None and measure and not body_indices and not fails
+                    and transferred == reader.NbRootsForTransfer() and not shape_count(shape, TopAbs_FACE)
+                    and shape_count(shape, TopAbs_EDGE)):
+                try:
+                    lines = iges_segments(shape, diag, quality, max_triangles)
+                except OverflowError:
+                    verdict(fd, "too_complex", "segment_limit", load_fails=fails)
+                    return EXIT_TOO_COMPLEX
+                segments = len(lines) // 24
+                draft = measure_draft(fmt, src, shape, 0)
+                draft["segments"] = segments
+                os.ftruncate(mesh_fd, len(lines))
+                with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
+                    storage.write(lines)
+                write_draft(measure, draft)
+                verdict(fd, "ok", "", load_fails=fails, segments=segments)
+                return 0
             shape = sew_closed_iges(shape)
 
         workers = step_mesh_workers(shape) if fmt == "step" and mesh_fd is not None else 1

@@ -1,11 +1,23 @@
 import unittest
 
-from compare import geometry
+from compare import comparison, geometry
 
 
 class ComparisonTest(unittest.TestCase):
     def setUp(self):
         self.base = dict(unit="mm", bbox={"min": [0, 0, 0], "max": [10, 20, 30]}, volume=6000, solids=1)
+
+    def test_comparison_retains_wire_primitives(self):
+        wire = dict(self.base, model="292.iges", mode="technical", triangles=0, segments=1266,
+                    solids=0, volume=None, wall_ms=1, stage_us={})
+        failed = dict(model="292.iges", mode="technical", error="no faces", wall_ms=1, stage_us={})
+        for prefix, row in [("stock", comparison(wire, failed)), ("rust", comparison(failed, wire))]:
+            self.assertEqual(row[prefix + "_triangles"], 0)
+            self.assertEqual(row[prefix + "_segments"], 1266)
+        self.assertIsNone(comparison(wire, failed)["rust_segments"])
+        legacy = dict(wire, triangles=12)
+        del legacy["segments"]
+        self.assertEqual(comparison(legacy, failed)["stock_segments"], 0)
 
     def test_scales_length_and_volume(self):
         cm = dict(unit="cm", bbox={"min": [0, 0, 0], "max": [1, 2, 3]}, volume=6, solids=1)

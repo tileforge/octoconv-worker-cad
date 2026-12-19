@@ -69,6 +69,14 @@ class ReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input checksum"):
             report.pair(rows, {model: "different-export"})
 
+    def test_wire_only_iges_does_not_claim_triangles(self):
+        rows = [dict(model="292.iges", mode=mode, input_sha256="original", wall_ms=1, peak_kib=1,
+                     intermediate_stl=False, png_bytes=1000, triangles=0, segments=50) for mode in report.MODES]
+        self.assertEqual(len(report.pair(rows, {"292.iges": "original"})), 2)
+        for wrong in ({"segments": 0}, {"triangles": 1}):
+            with self.assertRaisesRegex(ValueError, "invalid output"):
+                report.pair([dict(r, **wrong) for r in rows], {"292.iges": "original"})
+
     def test_measurement_changes_are_reported(self):
         def row(digest):
             return dict(measurements_sha256=digest, peak_kib=100, wall_ms=2, png_bytes=400)

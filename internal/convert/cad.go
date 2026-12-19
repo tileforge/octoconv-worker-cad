@@ -326,6 +326,7 @@ type cadVerdict struct {
 	Verdict   string `json:"verdict"`
 	Reason    string `json:"reason"`
 	Triangles int    `json:"triangles"`
+	Segments  int    `json:"segments,omitempty"`
 	Entities  *int   `json:"entities"`
 
 	View       string          `json:"view"`
@@ -541,6 +542,10 @@ func judgeBinarySTL(path string) (int, stlBounds, error) {
 // Both conventional STL export and a preview buffer contain little-endian
 // float32 vertices. Only STL has a normal prefix and attribute suffix.
 func scanTriangles(r io.Reader, n, stride, vertexOffset int64) (int, stlBounds, error) {
+	return scanPrimitives(r, n, stride, vertexOffset, 3)
+}
+
+func scanPrimitives(r io.Reader, n, stride, vertexOffset int64, vertices int) (int, stlBounds, error) {
 	var bounds stlBounds
 	first := true
 	block := make([]byte, stlBlockTriangle*stride)
@@ -552,7 +557,7 @@ func scanTriangles(r io.Reader, n, stride, vertexOffset int64) (int, stlBounds, 
 		}
 		for t := int64(0); t < count; t++ {
 			tri := buf[t*stride+vertexOffset:]
-			for v := 0; v < 3; v++ {
+			for v := 0; v < vertices; v++ {
 				for axis := 0; axis < 3; axis++ {
 					x := float64(math.Float32frombits(binary.LittleEndian.Uint32(tri[v*12+axis*4:])))
 					if math.IsNaN(x) || math.IsInf(x, 0) {

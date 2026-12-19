@@ -358,6 +358,8 @@ def verdict(fd, args, verdict_name, reason, triangles=0, extra=None):
         "size": args.size,
         "background": args.background,
     }
+    if args.segments:
+        obj.update(triangles=0, segments=args.segments)
     if extra:
         obj.update(extra)
     os.write(fd, ("CADVERDICT " + json.dumps(obj, separators=(",", ":"), sort_keys=True) + "\n").encode("ascii"))
@@ -392,6 +394,44 @@ def triangle_polydata(xyz, styles=None, surface=None):
             rgb[present == 0] = np.rint(np.asarray(surface_tint(*surface)) * 255)
             poly.GetCellData().SetScalars(numpy_to_vtk(rgb, deep=False))
     return poly
+
+
+def line_polydata(fd, segments):
+    import mmap
+    import numpy as np
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    from vtkmodules.vtkCommonCore import vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+
+    if os.fstat(fd).st_size != segments * 24:
+        raise ValueError("invalid segment buffer")
+    with mmap.mmap(fd, 0, access=mmap.ACCESS_READ) as storage:
+        points = vtkPoints()
+        points.SetData(numpy_to_vtk(np.frombuffer(storage, dtype="<f4").reshape(-1, 3), deep=True))
+    lines = vtkCellArray()
+    lines.SetData(2, numpy_to_vtk(np.arange(2 * segments, dtype=np.int32), deep=True))
+    poly = vtkPolyData()
+    poly.SetPoints(points)
+    poly.SetLines(lines)
+    return poly
+
+
+def add_curves(renderer, poly, args):
+    from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
+
+    mapper = vtkPolyDataMapper()
+    mapper.SetInputData(poly)
+    actor = vtkActor()
+    actor.SetMapper(mapper)
+    prop = actor.GetProperty()
+    prop.LightingOff()
+    tint = surface_tint(args.material, args.color, args.finish)
+    prop.SetColor(*(0.63 * value for value in tint))
+    # A planar outline is foreshortened in the isometric view. Keep
+    # its strokes legible while preserving the requested projection.
+    width = max(3, math.ceil(args.size / 256)) if args.view == "iso" else max(1.5, args.size / 400)
+    prop.SetLineWidth(width)
+    renderer.AddActor(actor)
 
 
 def shared_polydata(fd, surfaces):
@@ -586,7 +626,10 @@ def render(fd, args):
     surfaces = [(args.material, args.color, args.finish)]
     for override in args.body_surfaces:
         surfaces.append(tuple(override.get(key, getattr(args, key)) for key in keys))
-    if args.mesh_fd is not None:
+    if args.segments:
+        poly = line_polydata(args.mesh_fd, args.segments)
+        parts = []
+    elif args.mesh_fd is not None:
         poly, parts = shared_polydata(args.mesh_fd, surfaces)
     else:
         reader = vtkSTLReader()
@@ -609,7 +652,12 @@ def render(fd, args):
         return EXIT_EXTENT
 
     if args.view == "auto":
-        args.view = automatic_view(poly)
+        if args.segments:
+            # Look along the shortest axis of a drawing.
+            spans = (x1 - x0, y1 - y0, z1 - z0)
+            args.view = ("left", "front", "top")[spans.index(min(spans))]
+        else:
+            args.view = automatic_view(poly)
     camera = camera_axes(args.view)
     direction, up, right = camera
     corners = list(itertools.product((x0, x1), (y0, y1), (z0, z1)))
@@ -630,8 +678,10 @@ def render(fd, args):
     # An edge-on sheet can project to less than a pixel. Draw its profile
     # in the surface colour so that orthographic views still show the part.
     pixel_width = 2.0 * scale / args.size
-    profile = 2.0 * short_half < pixel_width or subpixel_profile(poly, right, up, pixel_width)
+    profile = bool(args.segments) or 2.0 * short_half < pixel_width or subpixel_profile(poly, right, up, pixel_width)
     spans = (x1 - x0, y1 - y0, z1 - z0)
+    if args.segments:
+        add_curves(renderer, poly, args)
     for part, surface in parts:
         add_surface(renderer, part, surface, args.render_mode, profile, spans, center, diag, camera)
     if not profile and args.render_mode == "technical":
@@ -653,7 +703,9 @@ def render(fd, args):
         studio_lighting(renderer, center, diag, roughness)
     # For small axial views, coverage samples preserve the connecting
     # edge of a folded sheet even when its projected thickness is <1 px.
-    sample_edges = args.size <= 512 and args.view != "iso"
+    # In oblique line drawings, coverage sampling also preserves the
+    # transparent stroke edges without relying on background contrast.
+    sample_edges = (args.size <= 512 and args.view != "iso") or (bool(args.segments) and args.view == "iso")
     renderer.SetUseFXAA(not sample_edges)
 
     win = vtkOSOpenGLRenderWindow()
@@ -719,10 +771,13 @@ def main():
     ap.add_argument("--finish", choices=sorted(FINISHES))
     ap.add_argument("--compression", type=int, default=9, choices=range(10))
     ap.add_argument("--mesh-fd", type=int)
+    ap.add_argument("--segments", type=int, default=0)
     ap.add_argument("--body-surfaces", type=json.loads, default=[])
     ap.add_argument("src", nargs="?")
     ap.add_argument("dst")
     args = ap.parse_args()
+    if args.segments and (not 0 < args.segments <= 262144 or args.mesh_fd is None or args.body_surfaces or args.color == "source"):
+        ap.error("invalid segment input")
     if (args.mesh_fd is None) == (args.src is None):
         ap.error("specify one mesh source")
     if (not isinstance(args.body_surfaces, list) or len(args.body_surfaces) > 127

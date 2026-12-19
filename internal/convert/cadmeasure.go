@@ -44,6 +44,7 @@ type cadMeasureDraft struct {
 	Area            *float64          `json:"area"`
 	NullReason      string            `json:"null_reason"`
 	Triangles       int               `json:"triangles"`
+	Segments        int               `json:"segments,omitempty"`
 	MeshFindings    []string          `json:"mesh_findings,omitempty"`
 	Bodies          []cadMeasureBody  `json:"bodies,omitempty"`
 	Skipped         map[string]int    `json:"skipped,omitempty"`

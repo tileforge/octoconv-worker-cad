@@ -11,7 +11,7 @@ from run import records
 MODES = ("technical", "realistic")
 STAGES = ("guard", "mesh", "render", "judge")
 COLUMNS = ["model", "mode", "status", "failed_stage", "wall_ms", "peak_kib",
-           *(s + "_us" for s in STAGES), "png_bytes", "triangles", "solids",
+           *(s + "_us" for s in STAGES), "png_bytes", "triangles", "segments", "solids",
            "measurements_sha256", "sha256", "error"]
 
 
@@ -31,7 +31,10 @@ def pair(rows, inputs):
         if not row.get("error"):
             if row["intermediate_stl"]:
                 raise ValueError(f"unexpected intermediate STL: {key}")
-            if row["png_bytes"] <= 0 or row["triangles"] <= 0:
+            segments = row.get("segments", 0)
+            valid = (row["triangles"] > 0 and segments == 0) or (
+                row["model"].endswith(".iges") and row["triangles"] == 0 and segments > 0)
+            if row["png_bytes"] <= 0 or not valid:
                 raise ValueError(f"invalid output: {key}")
         results[key] = row
     if missing := expected - results.keys():

@@ -71,6 +71,9 @@ def comparison(a, b):
     fields["max_bound_delta_mm"] = delta
     fields["volume_delta_pct"] = vol_pct
     fields["same_png"] = int(a["sha256"] == b["sha256"]) if "sha256" in a and "sha256" in b else None
+    # Append columns to preserve the positions in historical TSV reports.
+    for prefix, row in [("stock", a), ("rust", b)]:
+        fields[prefix + "_segments"] = None if row.get("error") else row.get("segments", 0)
     return fields
 
 
