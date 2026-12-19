@@ -18,6 +18,8 @@ Large STEP means at least 5,000,000 bytes. The large assembly subset also requir
 
 ## First STEP preview
 
+The separate [OCCT projection grid experiment](step-transfer/README.md) measures the transfer step alone on the same six fixtures. It runs outside the worker and compares binary B-reps before meshing.
+
 The [36 sequential attempts](step-first-preview.tsv) compare `58bbe38` with the same helper running measurement and meshing together. Each version used the same preflighted Linux arm64 image, a seven-CPU quota, 8 GiB of memory, software rendering and two Mesa threads. The STEP fallback was enabled. Each job received its own input copy and output directory. Requests omitted the cache scope, so every render imported the entire STEP file. The times cover guard, mesh, measurements, render and image checks. They exclude process preflight and network transfer.
 
 Use the six pinned files in the order below, reversing the file order on the second run. Run one job at a time, three times per version, with realistic shading, 1280 px, dimensions enabled, a millimetre unit fallback, and default quality and view. Compare the median wall time for each file and check the input, image and measurements digests.
