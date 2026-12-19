@@ -427,7 +427,10 @@ def add_curves(renderer, poly, args):
     prop.LightingOff()
     tint = surface_tint(args.material, args.color, args.finish)
     prop.SetColor(*(0.63 * value for value in tint))
-    prop.SetLineWidth(max(1.5, args.size / 400))
+    # A planar outline is foreshortened in the isometric view. Keep
+    # its strokes legible while preserving the requested projection.
+    width = max(3, math.ceil(args.size / 256)) if args.view == "iso" else max(1.5, args.size / 400)
+    prop.SetLineWidth(width)
     renderer.AddActor(actor)
 
 
@@ -700,7 +703,9 @@ def render(fd, args):
         studio_lighting(renderer, center, diag, roughness)
     # For small axial views, coverage samples preserve the connecting
     # edge of a folded sheet even when its projected thickness is <1 px.
-    sample_edges = args.size <= 512 and args.view != "iso"
+    # In oblique line drawings, coverage sampling also preserves the
+    # transparent stroke edges without relying on background contrast.
+    sample_edges = (args.size <= 512 and args.view != "iso") or (bool(args.segments) and args.view == "iso")
     renderer.SetUseFXAA(not sample_edges)
 
     win = vtkOSOpenGLRenderWindow()

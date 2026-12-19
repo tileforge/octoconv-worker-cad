@@ -157,9 +157,6 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 			draft.Volume != nil || draft.Area != nil || draft.NullReason != measurements.ReasonNoSolids {
 			return fmt.Errorf("cad: %w: invalid wire measurements", ErrCADMeasurementsInvalid)
 		}
-		if parsed.View == "" {
-			o.View = CADViewAuto
-		}
 	}
 	if draft.Triangles != triangles {
 		return fmt.Errorf("cad: %w: the measurements count %d triangles, the mesh holds %d", ErrCADMeasurementsInvalid, draft.Triangles, triangles)
