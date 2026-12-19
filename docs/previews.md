@@ -4,8 +4,11 @@
 
 ## Request a preview
 
-With the [v3 model renderer](worker.md#choose-a-capability) connected, set
-`OCTOCONV_URL` to your API base URL and `OCTOCONV_API_KEY` to a client key.
+Connect the [v3 model renderer](worker.md#choose-a-capability) and set
+`OCTOCONV_URL` to the OctoConv API base URL. Verify the host before sending
+a client key. Use HTTPS for remote deployments. Reserve HTTP for trusted
+local tests on loopback. Set `OCTOCONV_API_KEY` to your client key.
+
 Run this from the repository root to preview the sample block in blue anodized aluminum.
 
 ```bash

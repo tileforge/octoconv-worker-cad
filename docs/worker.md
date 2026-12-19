@@ -77,8 +77,12 @@ It checks the sandbox and the selected toolchain before connecting.
    reject the optional stock fields in [measurements](previews.md#stock-measurements).
 2. Drain queued work and retries before changing the approved manifest.
    A v2 renderer cannot process queued v3 requests.
-3. Install and approve the model render manifest bundled with the image.
-   Keep the two together on rollback.
+3. Install and approve the model render manifest for the new image.
+4. Replace the running worker with a new container using that image and
+   mount the approved manifest. The worker reads it once at startup.
+
+To roll back, drain work again, restore approval for the previous manifest
+and start a replacement container with the previous image and manifest.
 
 Automatic views, embedded STEP colors and per-solid overrides need the v3
 model renderer. Check the manifest for the finishes you use. The worker
@@ -90,9 +94,9 @@ and sends it in `HELLO`. During rollout it also accepts the
 ## Repeating a STEP preview
 
 A v3 assignment can carry `extensions.cad_step_cache_scope` from the core.
-It partitions the worker's memory by client and session. Older cores, invalid
-or absent scopes and other input formats bypass reuse. Clients need no new
-public option.
+The core derives this scope from the authenticated client ID and the
+worker's protocol session ID. Older cores, invalid or absent scopes and
+other input formats bypass reuse. Clients need no new public option.
 
 The model renderer and `cadbench --batch` read these settings at startup.
 Restart to apply changes. Blank or unset values use the defaults. Set any
@@ -119,7 +123,9 @@ recently used entries until both limits fit. A hit updates recency without
 extending the deadline. A result larger than the entire budget skips storage
 and leaves existing entries intact. Allow extra memory for bookkeeping,
 active jobs and rendering. The cache excludes input files and rendered
-images. Closing the session or stopping the worker clears it.
+images. Ending a client connection leaves cached entries in place. The worker
+clears the cache when its protocol session with the core ends or the process
+stops.
 
 Every request downloads and checks the file. The key includes its SHA-256
 digest, scope, resolved quality, source-color mode, ordered body indices and
@@ -132,7 +138,26 @@ checks the PNG. A mesh from the optional Rust fallback retains the Open CASCADE
 reference and per-body properties. The worker checks each body against that
 reference on every hit before writing a new draft.
 
-To exercise the cache locally with [`cadbench --batch`](../benchmarks/cad/README.md),
-supply the same top-level `cache_scope` value of 64 lowercase hexadecimal
-characters on successive requests in one process. Omit it for independent
-imports. The service accepts the scope only through authenticated assignments.
+### Try two views in one process
+
+Run the [quick start](../README.md#quick-start) first. In the same Bash
+session, send one JSON object per line to [`cadbench --batch`](../benchmarks/cad/main.go).
+Reuse the same 64 lowercase hexadecimal characters for `cache_scope`.
+
+```bash
+batch="$(mktemp -d)"
+cp "$demo/job/part.step" "$batch/part.step"
+scope=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+  -v "$demo/cadbench:/cadbench:ro" -v "$batch:/job" \
+  --entrypoint /cadbench octoconv-cad-worker:demo --batch <<EOF
+{"input":"/job/part.step","output":"/job/iso.png","options":{},"cache_scope":"$scope"}
+{"input":"/job/part.step","output":"/job/top.png","options":{"view":"top"},"cache_scope":"$scope"}
+EOF
+```
+
+After `{"ready":true}`, the runner prints one timing record per request.
+Check both records for an `error` field. Compare `stage_us.mesh` for the
+two views and open `iso.png` and `top.png` in `$batch`. Omit `cache_scope`
+for independent imports. The service accepts the scope only through
+authenticated assignments.
