@@ -1,5 +1,6 @@
 #!/opt/venv/bin/python -IB
 import argparse
+from contextlib import contextmanager
 import json
 import mmap
 import os
@@ -109,6 +110,27 @@ def face_survey(shape):
             triangles += triangulation.NbTriangles()
         explorer.Next()
     return faces, meshed, triangles
+
+
+@contextmanager
+def preview_step_transfer(enabled):
+    """Avoid tagging CAD edge continuity when the consumer reads triangles."""
+    from OCP.Interface import Interface_Static
+
+    # XSControl_TransferReader::ShapeResult runs EncodeRegularity after
+    # translation. VTK shades the mesh independently. The setting is global
+    # to this single-job helper, so restore it even on a failed transfer.
+    key = "read.encoderegularity.angle"
+    previous = None
+    if enabled and Interface_Static.IsPresent_s(key):
+        angle = Interface_Static.RVal_s(key)
+        if angle > 0 and Interface_Static.SetRVal_s(key, 0.0):
+            previous = angle
+    try:
+        yield
+    finally:
+        if previous is not None:
+            Interface_Static.SetRVal_s(key, previous)
 
 
 def load_failures(reader):
@@ -755,14 +777,15 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         if numeric > 0:
             verdict(fd, "unreadable", "load_check_fail", load_fails=fails)
             return EXIT_UNREADABLE
-        if source_colors:
-            if not reader.Transfer(doc):
-                verdict(fd, "unreadable", "no_shape", load_fails=fails)
-                return EXIT_UNREADABLE
-            shape = reader.Reader().OneShape()
-        else:
-            transferred = reader.TransferRoots()
-            shape = reader.OneShape()
+        with preview_step_transfer(fmt == "step" and mesh_fd is not None):
+            if source_colors:
+                if not reader.Transfer(doc):
+                    verdict(fd, "unreadable", "no_shape", load_fails=fails)
+                    return EXIT_UNREADABLE
+                shape = reader.Reader().OneShape()
+            else:
+                transferred = reader.TransferRoots()
+                shape = reader.OneShape()
         if shape.IsNull():
             verdict(fd, "unreadable", "no_shape", load_fails=fails)
             return EXIT_UNREADABLE
