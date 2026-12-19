@@ -11,20 +11,22 @@ import (
 func TestPreviewMeshEngines(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
+	t.Setenv("OPENBLAS_NUM_THREADS", "64")
 	common := fmt.Sprintf("--measure draft --mesh-fd 3 --max-triangles %d", CADMaxRenderTriangles)
 	for _, test := range []struct {
-		format, engine, args string
+		format, engine, args, blas string
 	}{
-		{"stl", "cad-stl", fmt.Sprintf("%s --max-bytes %d input", common, CADMaxSTLBytes)},
-		{"step", "cad-mesh", "--format step --quality fine --source-colors " + common + " input"},
-		{"iges", "cad-mesh", "--format iges --quality fine " + common + " input"},
+		{"stl", "cad-stl", fmt.Sprintf("%s --max-bytes %d input", common, CADMaxSTLBytes), ""},
+		{"step", "cad-mesh", "--format step --quality fine --source-colors " + common + " input", "1"},
+		{"iges", "cad-mesh", "--format iges --quality fine " + common + " input", ""},
 	} {
 		t.Run(test.format, func(t *testing.T) {
 			script := fmt.Sprintf(`#!/bin/sh
 [ "$*" = '%s' ] || exit 64
+[ "$OPENBLAS_NUM_THREADS" = '%s' ] || exit 64
 printf 'mesh' >&3
 echo 'CADVERDICT {"stage":"mesh","verdict":"ok","triangles":1}'
-`, test.args)
+`, test.args, test.blas)
 			if err := os.WriteFile(filepath.Join(dir, test.engine), []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

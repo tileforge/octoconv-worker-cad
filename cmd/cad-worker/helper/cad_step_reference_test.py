@@ -100,7 +100,8 @@ def check_assembly_measurements():
             raise ValueError("child error")
         return mixed(i)
 
-    with patch.object(mesh, "measure_solid", side_effect=fail_child):
+    with patch.object(mesh, "measure_solid", side_effect=fail_child), \
+         patch.object(mesh, "shape_count", return_value=1):
         try:
             # All consumers run in children so index 1 cannot go to the parent.
             with mesh.measuring_solids(range(19), 4, background=True) as finish:

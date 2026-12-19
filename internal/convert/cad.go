@@ -287,6 +287,11 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 		return cadVerdict{}, err
 	}
 	x.files = []*os.File{mesh}
+	if format == "step" {
+		// Writing the triangle buffer imports NumPy while measurement
+		// processes may still be active. Keep that work on the parent CPU.
+		x.env = append(x.env, "OPENBLAS_NUM_THREADS=1")
+	}
 	args = append(args, "--measure", measure, "--mesh-fd", "3", "--max-triangles", strconv.Itoa(CADMaxRenderTriangles))
 	if format == "stl" {
 		args = append(args, "--max-bytes", strconv.Itoa(CADMaxSTLBytes))

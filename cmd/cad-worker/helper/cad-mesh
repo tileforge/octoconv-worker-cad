@@ -384,6 +384,13 @@ def measuring_solids(solids, workers, *, background=False, bounds_shape=None):
     # block a single statically allocated lane. Results stay in source order.
     if not 1 <= len(solids) <= ASSEMBLY_BATCH:
         raise ValueError("invalid assembly batch")
+    indices = range(len(solids))
+    if background:
+        from OCP.TopAbs import TopAbs_FACE
+
+        # Start complex solids early. Only the queue changes order, so
+        # body indices and floating-point summation stay in source order.
+        indices = sorted(indices, key=lambda i: shape_count(solids[i], TopAbs_FACE), reverse=True)
     children = []
     # A separate bounds task includes free faces, wires and vertices.
     count = len(solids) + int(bounds_shape is not None)
@@ -425,7 +432,7 @@ def measuring_solids(solids, workers, *, background=False, bounds_shape=None):
             with os.fdopen(write_fd, "wb") as queue:
                 if bounds_shape is not None:
                     queue.write(struct.pack("<H", len(solids)))
-                queue.write(struct.pack("<%dH" % len(solids), *range(len(solids))))
+                queue.write(struct.pack("<%dH" % len(solids), *indices))
             for _ in range(workers if background else workers - 1):
                 try:
                     pid = os.fork()
@@ -465,14 +472,19 @@ def assembly_workers(limit=MEASURE_WORKERS):
         return 1
 
 
-def overlap_batch(shape, mesh_threads):
+def overlap_plan(shape, mesh_threads):
     from itertools import islice
 
-    required = MEASURE_WORKERS + OVERLAP_MESH_THREADS
-    if mesh_threads < OVERLAP_MESH_THREADS or assembly_workers(required) < required:
+    # Leave at least three readers for mass properties and two threads for
+    # triangulation. Below that budget each phase gets the full pool in turn.
+    available = assembly_workers(MEASURE_WORKERS + OVERLAP_MESH_THREADS)
+    if mesh_threads < 2 or available < 5:
         return None
     batch = list(islice(solid_occurrences(shape), ASSEMBLY_BATCH + 1))
-    return batch if ASSEMBLY_MIN <= len(batch) <= ASSEMBLY_BATCH else None
+    if not ASSEMBLY_MIN <= len(batch) <= ASSEMBLY_BATCH:
+        return None
+    threads = min(mesh_threads, max(2, available - MEASURE_WORKERS))
+    return batch, min(MEASURE_WORKERS, available - threads), threads
 
 
 def solid_measurements(shape, parallel):
@@ -1213,16 +1225,17 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         def write_preview(count):
             return write_faces(shape, mesh_fd, count, doc, body_indices, reuse=fmt == "step")
 
-        batch = overlap_batch(shape, workers) if fmt == "step" and mesh_fd is not None and measure else None
+        plan = overlap_plan(shape, workers) if fmt == "step" and mesh_fd is not None and measure else None
         prepared = written = None
-        if batch is None:
+        if plan is None:
             done, flags, (faces, meshed, expected) = attempt(quality)
         else:
             # Fork before native threads or NumPy. The children measure the
             # imported B-rep, while only the parent creates the display mesh.
+            batch, readers, threads = plan
             whole = shape if has_loose_geometry(shape) else None
-            with measuring_solids(batch, MEASURE_WORKERS, background=True, bounds_shape=whole) as finish:
-                done, flags, (faces, meshed, expected) = attempt(quality, OVERLAP_MESH_THREADS)
+            with measuring_solids(batch, readers, background=True, bounds_shape=whole) as finish:
+                done, flags, (faces, meshed, expected) = attempt(quality, threads)
                 if done and not flags and 0 < meshed == faces and 0 < expected <= max_triangles:
                     written = write_preview(expected)
                     try:
