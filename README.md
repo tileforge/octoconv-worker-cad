@@ -32,7 +32,9 @@ In technical mode the default bare steel surface has a warm neutral tint. Isomet
 
 Overall dimensions take priority on the PNG. The worker omits secondary labels that would overlap the part, cross other annotations or repeat a visible span along the same axis. The available image size determines how many secondary labels fit. Body measurements in the JSON document remain complete.
 
-With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. VTK renders the selected view once. The result uses the same camera for the part and the dimension lines. The default remains `iso`.
+With `{"view":"auto"}`, the worker estimates visible area and depth changes across the seven existing views using a bounded surface sample. The result uses the same camera for the part and the dimension lines. The first view defaults to `iso`.
+
+For IGES previews with no view or with `auto`, a frame rejected for insufficient coverage may get one more draw from the sealed mesh. The worker ranks the remaining axial views by projected triangle area and requires a visible surface in the replacement PNG. It keeps the original render deadline and allows at most ten seconds for the extra draw. Explicit views, including `iso`, stay fixed. The original pixel checks still apply.
 
 An explicit mode takes precedence. If you omit it, specifying any material, color, finish or per-body override selects realistic rendering. Both modes support the same views, backgrounds and dimension labels.
 

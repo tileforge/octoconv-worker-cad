@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 )
@@ -142,6 +143,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 		return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, err)
 	}
 
+	renderDeadline := time.Now().Add(c.renderTimeout())
 	st.enter(cadStageRender)
 	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh}, outPath, o)
 	if err != nil {
@@ -149,12 +151,10 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageJudge)
-	f, _, err := OpenJobFile(outPath)
-	if err != nil {
-		return fmt.Errorf("cad: %w: no image at %s: %v", ErrCADRenderRejected, outPath, err)
+	model, facts, err := readCADPreview(outPath, o)
+	if triangles > 0 && retryIGESView(format, parsed.View, err, facts, o.Background) {
+		camera, model, err = c.recoverIGESView(ctx, renderDeadline, mesh, triangles, meshBounds, jobDir, outPath, o, camera.view, err)
 	}
-	model, _, err := cadJudgeFrame(f, *o.Size, o.Background)
-	f.Close()
 	if err != nil {
 		return err
 	}
