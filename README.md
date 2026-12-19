@@ -16,9 +16,9 @@ An IGES preview with omitted `quality` tries the standard mesh for 20 seconds wh
 
 An [optional model image](docs/step-fallback.md) can retry incomplete STEP previews with a sandboxed Rust tessellator. It validates each solid against Open CASCADE and keeps the original CAD measurements. The regular image leaves this fallback disabled.
 
-On Linux, the STEP preview helper can triangulate models with at least 512 faces on up to four native Open CASCADE threads. It uses the serial mesher on a single available CPU or when the native thread pool is unavailable. The helper joins all meshing threads before measuring the solids or attempting a retry.
+On Linux the STEP preview helper can triangulate models with at least 512 faces on up to four native Open CASCADE threads. For 16 through 1,024 solids, up to four processes measure the bodies. They pull work from a bounded queue and return results in source order. Free faces, wires or points require a separate calculation of overall bounds.
 
-For STEP previews with 16 through 1,024 solids, the Linux helper can measure up to four bodies concurrently, including one in the parent process. It combines the results in source order. Assemblies with free faces, edges or points still need a separate pass for overall bounds.
+When both thresholds are met, the native OCCT pool is enabled and CPU affinity includes at least seven logical CPUs, the first attempt overlaps those stages. Four children measure the imported geometry while three threads in the parent build the display mesh. Only a complete, unflagged mesh within the triangle limit can use these measurements. The parent reaps all children before any retry. Explicit STL exports keep the serial path.
 
 STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
 

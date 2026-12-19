@@ -102,7 +102,9 @@ def check_assembly_measurements():
 
     with patch.object(mesh, "measure_solid", side_effect=fail_child):
         try:
-            list(mesh.parallel_measurements(range(19), 4))
+            # All consumers run in children so index 1 cannot go to the parent.
+            with mesh.measuring_solids(range(19), 4, background=True) as finish:
+                finish()
         except ValueError as exc:
             assert "process failed" in str(exc)
         else:
