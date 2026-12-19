@@ -108,7 +108,7 @@ func TestIGESViewDeadlineKeepsRenderTimeout(t *testing.T) {
 		if tc.cancel {
 			cancel()
 		}
-		_, _, err := (CADRenderConverter{}).recoverIGESView(ctx, time.Now().Add(tc.delay), mesh, 1, box, dir, dst, CADOpts{}.Resolved(), "iso", errCADViewCoverage)
+		_, _, err := (CADRenderConverter{}).recoverIGESView(ctx, time.Now().Add(tc.delay), cadRenderSource{mesh: mesh}, 1, box, dir, dst, CADOpts{}.Resolved(), "iso", errCADViewCoverage)
 		cancel()
 		if !errors.Is(err, tc.want) {
 			t.Errorf("got %v, want %v", err, tc.want)

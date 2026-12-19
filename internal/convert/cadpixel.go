@@ -71,6 +71,10 @@ func JudgeCADPNG(r io.Reader, size int, background string) (CADPixelFacts, error
 }
 
 func cadJudgeFrame(r io.Reader, size int, background string) (image.Image, CADPixelFacts, error) {
+	return cadJudgeViewport(r, size, size, background)
+}
+
+func cadJudgeViewport(r io.Reader, size, viewport int, background string) (image.Image, CADPixelFacts, error) {
 	var facts CADPixelFacts
 	facts.Mode = "none"
 	img, err := cadReadFrame(r, size, background, &facts)
@@ -79,6 +83,13 @@ func cadJudgeFrame(r io.Reader, size int, background string) (image.Image, CADPi
 	}
 	profile := cadProfile{rows: make([]cadScanline, size), columnCounts: make([]int, size), rowCounts: make([]int, size)}
 	_, surfacePx := cadMeasure(img, &facts, &profile)
+	// Validate the full PNG and alpha ring, but measure coverage and the
+	// required clear margin within the area reserved for the model.
+	if viewport > 0 && viewport < size {
+		facts.Frac = float64(facts.Count) / float64(viewport*viewport)
+		facts.Margin -= (size - viewport) / 2
+		size = viewport
+	}
 	err = cadJudgeFacts(&facts, size, background, surfacePx, &profile)
 	return img, facts, err
 }

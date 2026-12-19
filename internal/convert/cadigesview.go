@@ -63,25 +63,25 @@ func igesCoverageView(ctx context.Context, mesh *os.File, triangles int, bounds 
 	return best, nil
 }
 
-func readCADPreview(path string, opts CADOpts) (image.Image, CADPixelFacts, error) {
+func readCADPreview(path string, opts CADOpts, viewport int) (image.Image, CADPixelFacts, error) {
 	f, _, err := OpenJobFile(path)
 	if err != nil {
 		return nil, CADPixelFacts{}, fmt.Errorf("cad: %w: no image at %s: %v", ErrCADRenderRejected, path, err)
 	}
 	defer f.Close()
-	return cadJudgeFrame(f, *opts.Size, opts.Background)
+	return cadJudgeViewport(f, *opts.Size, viewport, opts.Background)
 }
 
 // An alternative view must reveal a surface. A thin profile can be correct
 // when explicitly requested, but should not replace a rejected overview.
-func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.Time, mesh *os.File, triangles int, bounds stlBounds, jobDir, outPath string, opts CADOpts, previous string, rejection error) (cadCamera, image.Image, error) {
+func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.Time, source cadRenderSource, triangles int, bounds stlBounds, jobDir, outPath string, opts CADOpts, previous string, rejection error) (cadCamera, image.Image, error) {
 	if err := os.Remove(outPath); err != nil {
 		return cadCamera{}, nil, err
 	}
 	// A single extra draw shares the original render budget.
 	retryCtx, cancel := context.WithTimeoutCause(ctx, min(time.Until(deadline), 10*time.Second), ErrCADRenderTimeout)
 	defer cancel()
-	view, err := igesCoverageView(retryCtx, mesh, triangles, bounds, previous)
+	view, err := igesCoverageView(retryCtx, source.mesh, triangles, bounds, previous)
 	if err != nil && retryCtx.Err() != nil {
 		return cadCamera{}, nil, context.Cause(retryCtx)
 	}
@@ -92,7 +92,7 @@ func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.T
 		return cadCamera{}, nil, rejection
 	}
 	opts.View = view
-	camera, err := c.renderStage(retryCtx, jobDir, cadRenderSource{mesh: mesh}, outPath, opts)
+	camera, err := c.renderStage(retryCtx, jobDir, source, outPath, opts)
 	if err != nil {
 		os.Remove(outPath)
 		// renderStage sees the retry context as its parent. Preserve the
@@ -102,7 +102,7 @@ func (c CADRenderConverter) recoverIGESView(ctx context.Context, deadline time.T
 		}
 		return cadCamera{}, nil, err
 	}
-	img, facts, err := readCADPreview(outPath, opts)
+	img, facts, err := readCADPreview(outPath, opts, source.layout.viewport(camera, bounds, *opts.Size))
 	if err != nil || facts.Mode != "blob" {
 		os.Remove(outPath)
 		return cadCamera{}, nil, rejection

@@ -172,10 +172,36 @@ def test_dense_surface():
                               vtk_to_numpy(array(reference.GetOutput())))
 
 
+def test_technical_frame(src, dst):
+    folded_sheet(src)
+    frame, info = render_with_verdict(src, dst, "--view", "iso", "--background", "transparent")
+    # The bend keeps the gentle depth gradient but has no noisy SSAO band.
+    # Sample just inside the fold using the actual camera and model centre.
+    samples = np.array([[x - 1, 0.96, -0.5, 1] for x in np.linspace(0.25, 1.75, 100)])
+    xs, ys = (samples @ np.asarray(info["projection"]).T * 256).astype(int).T
+    assert np.ptp(frame[::-1][ys, xs, 1]) <= 6
+    # Four samples give fractional alpha on the isometric silhouette.
+    assert set(np.unique(frame[:, :, 3])) == {0, 64, 128, 191, 255}
+
+    make_bushing(src)
+    # The renderer must choose the budget after resolving the camera.
+    opts = ["--background", "transparent", "--dimension-fit", "190", "210", "175"]
+    for view in ("iso", "top", "auto"):
+        image, result = render_with_verdict(src, dst, "--view", view, *opts)
+        ys, xs = np.nonzero(image[:, :, 3])
+        limit = 190 if result["view"] == "iso" else 210
+        assert np.ptp(xs) <= limit + 1 and np.ptp(ys) <= 176
+        assert np.count_nonzero((image[:, :, 3] > 0) & (image[:, :, 3] < 255)) > 50
+        if view == "auto":
+            explicit = render(src, dst, "--view", result["view"], *opts)
+            assert np.array_equal(image, explicit)
+
+
 def main():
     test_dense_surface()
     with tempfile.TemporaryDirectory() as tmp:
         src, dst = Path(tmp) / "bushing.stl", Path(tmp) / "preview.png"
+        test_technical_frame(src, dst)
         test_projection(src, dst)
         test_tilted_strip(src, dst)
         test_polished_sheet(src, dst)

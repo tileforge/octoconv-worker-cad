@@ -219,19 +219,65 @@ func cadDimensionTitle(doc measurements.Document) (string, string) {
 
 const cadDimensionOffset = 0.04
 
-// Fit the projected box, excluding the renderer's empty border. Dimension
-// lines run below and to the right. In isometric views the lower left
-// dimension also extends half its normal offset to the left.
-func cadDimensionFrame(points cadProjectedBox, view string, size int, textSize, titleBottom float64) image.Rectangle {
-	side := float64(size)
+// The heading may wrap at small sizes. Lay it out once, before the
+// technical camera chooses its scale, and reuse the exact glyphs below.
+type cadDimensionLayout struct {
+	parsed            *opentype.Font
+	rows              []cadHeadingRow
+	size, titleBottom int
+	textSize          float64
+	technical         bool
+}
+
+type cadHeadingRow struct {
+	label *image.RGBA
+	rect  image.Rectangle
+}
+
+func (l *cadDimensionLayout) space(view string) (left, top, end float64) {
+	side := float64(l.size)
 	margin := side * 0.04
-	gutter := side*cadDimensionOffset + textSize*1.4
-	left := margin
+	gutter := side*cadDimensionOffset + l.textSize*1.4
+	left = margin
 	if view == CADViewIso {
 		left += gutter / 2
 	}
-	top := titleBottom + side*0.02
-	end := side - margin - gutter
+	return left, float64(l.titleBottom) + side*0.02, side - margin - gutter
+}
+
+// Auto resolves inside VTK, so send the available spans for both camera types.
+func (l *cadDimensionLayout) fit() [3]float64 {
+	iso, top, end := l.space(CADViewIso)
+	axial, _, _ := l.space("front")
+	return [3]float64{end - iso, end - axial, end - top}
+}
+
+// A fitted camera leaves blank bands for annotations. Recover the original
+// square viewport from the VTK projection and the verified mesh extents.
+// Only discount bands that match the layout to within a pixel.
+func (l *cadDimensionLayout) viewport(camera cadCamera, bounds stlBounds, size int) int {
+	if l == nil || !l.technical {
+		return size
+	}
+	var spans [2]float64
+	for i, row := range camera.projection {
+		for j, extent := range bounds.Extents() {
+			spans[i] += math.Abs(row[j]) * extent * float64(size)
+		}
+	}
+	left, top, end := l.space(camera.view)
+	slack := min(end-left-spans[0], end-top-spans[1])
+	if !(slack >= -1e-6 && slack < 1) {
+		return size
+	}
+	// cad-render leaves a 6% camera border on each side.
+	return min(size, int(math.Round(max(spans[0], spans[1])/0.88)))
+}
+
+func (l *cadDimensionLayout) frame(points cadProjectedBox, view string) image.Rectangle {
+	size := l.size
+	side := float64(size)
+	left, top, end := l.space(view)
 	var width, height float64
 	for _, p := range points.in(image.Rect(0, 0, size, size)) {
 		width = max(width, math.Abs(2*p[0]-side))
@@ -239,12 +285,16 @@ func cadDimensionFrame(points cadProjectedBox, view string, size int, textSize, 
 	}
 	scale := min(1.0, (end-left)/width, (end-top)/height)
 	n := int(math.Floor(side * scale))
+	// Do not resample a fitted camera for a floating-point rounding error.
+	if l.technical && scale >= 1-1e-9 {
+		n = size
+	}
 	x := int(math.Round((left + end - float64(n)) / 2))
 	y := int(math.Round((top + end - float64(n)) / 2))
 	return image.Rect(x, y, x+n, y+n)
 }
 
-func cadDimensionImage(
+func (l *cadDimensionLayout) annotate(
 	src image.Image,
 	bounds stlBounds,
 	doc measurements.Document,
@@ -270,37 +320,32 @@ func cadDimensionImage(
 	if opts.Background == CADBackgroundOpq {
 		draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
 	}
-	parsed, err := opentype.Parse(goregular.TTF)
-	if err != nil {
-		return nil, fmt.Errorf("parse dimension font: %w", err)
-	}
-	textSize := max(11.0, float64(size)*0.025)
-	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: textSize, DPI: 72})
+	face, err := opentype.NewFace(l.parsed, &opentype.FaceOptions{Size: l.textSize, DPI: 72})
 	if err != nil {
 		return nil, fmt.Errorf("create dimension font: %w", err)
 	}
 	defer face.Close()
-	titleSize := max(12.5, float64(size)*0.034)
-	titleFace, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: titleSize, DPI: 72})
-	if err != nil {
-		return nil, fmt.Errorf("create heading font: %w", err)
-	}
-	defer titleFace.Close()
+	textSize := l.textSize
+	technical := l.technical
 	ink := image.NewUniform(color.RGBA{R: 43, G: 57, B: 69, A: 255})
 	pen := cadDimensionPen{image: dst, ink: ink, width: max(1.15, float64(size)/600)}
-	technical := opts.Resolved().RenderMode == "technical"
-	if technical {
-		pen.ink = image.NewUniform(color.RGBA{R: 66, G: 84, B: 96, A: 255})
+	for _, row := range l.rows {
+		draw.BiLinear.Scale(dst, row.rect, row.label, row.label.Bounds(), draw.Over, nil)
 	}
-	titleBottom := pen.heading(doc, titleFace)
+	pen.safe = dst.Bounds().Inset(size / 50)
+	pen.safe.Min.Y = l.titleBottom
 	if technical {
 		pen.ink = image.NewUniform(color.RGBA{R: 42, G: 46, B: 48, A: 255})
 		pen.width = max(1.15, float64(size)/690)
 	}
-	frame := cadDimensionFrame(points, opts.View, size, textSize, float64(titleBottom))
+	frame := l.frame(points, opts.View)
 	// The empty camera border can extend into the heading.
-	model := dst.SubImage(image.Rect(0, titleBottom, size, size)).(*image.RGBA)
-	draw.ApproxBiLinear.Scale(model, frame, src, src.Bounds(), draw.Over, nil)
+	model := dst.SubImage(image.Rect(0, l.titleBottom, size, size)).(*image.RGBA)
+	if technical && frame.Size() == src.Bounds().Size() {
+		draw.Draw(model, frame, src, src.Bounds().Min, draw.Over)
+	} else {
+		draw.ApproxBiLinear.Scale(model, frame, src, src.Bounds(), draw.Over, nil)
+	}
 	// Prioritise the overall box. Secondary annotations share a small
 	// screen-space budget and must not repeat a visible span on the same axis.
 	var shown [3][]string
@@ -342,8 +387,24 @@ type cadDimensionPen struct {
 	safe    image.Rectangle
 }
 
-func (p *cadDimensionPen) heading(doc measurements.Document, face font.Face) int {
-	size := p.image.Bounds().Dx()
+func newCADDimensionLayout(doc measurements.Document, opts CADOpts) (*cadDimensionLayout, error) {
+	size := *opts.Size
+	parsed, err := opentype.Parse(goregular.TTF)
+	if err != nil {
+		return nil, fmt.Errorf("parse dimension font: %w", err)
+	}
+	titleSize := max(12.5, float64(size)*0.034)
+	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{Size: titleSize, DPI: 72})
+	if err != nil {
+		return nil, fmt.Errorf("create heading font: %w", err)
+	}
+	defer face.Close()
+	l := &cadDimensionLayout{parsed: parsed, size: size, textSize: max(11.0, float64(size)*0.025),
+		technical: opts.Resolved().RenderMode == "technical"}
+	ink := image.NewUniform(color.RGBA{R: 43, G: 57, B: 69, A: 255})
+	if l.technical {
+		ink = image.NewUniform(color.RGBA{R: 66, G: 84, B: 96, A: 255})
+	}
 	y := size * 4 / 100
 	width := size * 90 / 100
 	title, unit := cadDimensionTitle(doc)
@@ -353,18 +414,17 @@ func (p *cadDimensionPen) heading(doc measurements.Document, face font.Face) int
 		rows = []string{title, unit}
 	}
 	for _, row := range rows {
-		label := cadDimensionText(row, face, p.ink)
+		label := cadDimensionText(row, face, ink)
 		w, h := label.Bounds().Dx(), label.Bounds().Dy()
 		if w > width {
 			w, h = width, h*width/w
 		}
 		x := (size - w) / 2
-		draw.BiLinear.Scale(p.image, image.Rect(x, y, x+w, y+h), label, label.Bounds(), draw.Over, nil)
+		l.rows = append(l.rows, cadHeadingRow{label, image.Rect(x, y, x+w, y+h)})
 		y += h + 3
 	}
-	p.safe = p.image.Bounds().Inset(size / 50)
-	p.safe.Min.Y = y
-	return y
+	l.titleBottom = y
+	return l, nil
 }
 
 func (p cadDimensionPen) polygon(points ...cadPoint) {
