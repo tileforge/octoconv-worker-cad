@@ -1,0 +1,57 @@
+--- Extrema_GenExtPS.cxx
++++ Extrema_GenExtPS.cxx
+@@ -19,0 +20 @@
++#include "grid.hxx"
+@@ -460 +461,3 @@
+-const Extrema_POnSurfParams& Extrema_GenExtPS::ComputeEdgeParameters(
++static const Extrema_POnSurfParams& edgeParameters(
++  const Adaptor3d_Surface*     myS,
++  Extrema_POnSurfParams&       myGridParam,
+@@ -525,0 +529,7 @@
++}
++
++const Extrema_POnSurfParams& Extrema_GenExtPS::ComputeEdgeParameters(
++  bool uEdge, const Extrema_POnSurfParams& p0, const Extrema_POnSurfParams& p1,
++  const gp_Pnt& point, double tolerance)
++{
++  return edgeParameters(myS, myGridParam, uEdge, p0, p1, point, tolerance);
+@@ -614,2 +624,2 @@
+-  for (int NoU = 1; NoU <= myusample; NoU++)
+-  {
++  GridRows rows(myS, myusample, myvsample);
++  rows.run(myusample, [&](int, int NoU) {
+@@ -622 +632 @@
+-  }
++  });
+@@ -634,2 +644,3 @@
+-    for (int NoU = 1; NoU <= myusample; NoU++)
+-    {
++    rows.run(myusample, [&](int lane, int NoU) {
++      const auto* surface = rows.surface(lane);
++      Extrema_POnSurfParams scratch;
+@@ -645 +656 @@
+-            ComputeEdgeParameters(true, aParam0, aParam1, thePoint, aDiffTol);
++            edgeParameters(surface, scratch, true, aParam0, aParam1, thePoint, aDiffTol);
+@@ -655 +666 @@
+-            ComputeEdgeParameters(false, aParam0, aParam1, thePoint, aDiffTol);
++            edgeParameters(surface, scratch, false, aParam0, aParam1, thePoint, aDiffTol);
+@@ -660 +671 @@
+-    }
++    });
+@@ -667,6 +678,4 @@
+-    double aSqrDist01;
+-    double aDiffDist;
+-    bool   isOut;
+-
+-    for (int NoU = 1; NoU < myusample; NoU++)
+-    {
++    rows.run(myusample - 1, [&](int lane, int NoU) {
++      double aSqrDist01;
++      double aDiffDist;
++      bool   isOut;
+@@ -730 +739 @@
+-          Extrema_POnSurfParams aParam(aUPar, aVPar, myS->Value(aUPar, aVPar));
++          Extrema_POnSurfParams aParam(aUPar, aVPar, rows.surface(lane)->Value(aUPar, aVPar));
+@@ -738 +747 @@
+-    }
++    });
