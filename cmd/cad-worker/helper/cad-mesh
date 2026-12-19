@@ -84,6 +84,45 @@ def finite_box(shape):
     return box
 
 
+def step_mesh_workers(shape):
+    from OCP.OSD import OSD_Parallel
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+
+    workers = assembly_workers()
+    if workers < 2 or not OSD_Parallel.ToUseOcctThreads_s():
+        return 1
+    faces = TopExp_Explorer(shape, TopAbs_FACE)
+    for _ in range(512):
+        if not faces.More():
+            return 1
+        faces.Next()
+    return workers
+
+
+def mesh_shape(shape, deflection, angle, workers):
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+
+    if workers == 1:
+        return BRepMesh_IncrementalMesh(shape, deflection, False, angle, False)
+
+    from OCP.OSD import OSD_ThreadPool
+
+    pool = OSD_ThreadPool.DefaultPool_s()
+    original = pool.NbThreads()
+    launch = pool.NbDefaultThreadsToLaunch()
+    try:
+        pool.Init(workers)
+        pool.SetNbDefaultThreadsToLaunch(workers)
+        return BRepMesh_IncrementalMesh(shape, deflection, False, angle, True)
+    finally:
+        # Join every native worker before fork-based measurement or retry.
+        # Restoring the capacity alone is insufficient if it already matched.
+        pool.Init(1)
+        pool.Init(original)
+        pool.SetNbDefaultThreadsToLaunch(launch)
+
+
 def mesh_failure_mask():
     from OCP.IMeshData import IMeshData_Status
 
@@ -367,6 +406,15 @@ def parallel_measurements(solids, workers):
             yield state, values[:3], values[3:6], values[6], values[7]
 
 
+def assembly_workers():
+    if sys.platform != "linux":
+        return 1
+    try:
+        return min(4, len(os.sched_getaffinity(0)))
+    except OSError:
+        return 1
+
+
 def solid_measurements(shape, parallel):
     solids = solid_occurrences(shape)
     if parallel and sys.platform == "linux":
@@ -374,10 +422,7 @@ def solid_measurements(shape, parallel):
 
         batch = list(islice(solids, ASSEMBLY_BATCH + 1))
         if 16 <= len(batch) <= ASSEMBLY_BATCH:
-            try:
-                workers = min(4, len(os.sched_getaffinity(0)))
-            except OSError:
-                workers = 1
+            workers = assembly_workers()
             if workers > 1:
                 yield from parallel_measurements(batch, workers)
                 return
@@ -920,7 +965,6 @@ def retry_small_iges_faces(shape, diag, missing, remaining):
 
 
 def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False):
-    from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
     from OCP.IMeshData import IMeshData_Status
@@ -978,9 +1022,11 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         if fmt == "iges":
             shape = sew_closed_iges(shape)
 
+        workers = step_mesh_workers(shape) if fmt == "step" and mesh_fd is not None else 1
+
         def attempt(level):
             linear, angular = QUALITY[level]
-            mesher = BRepMesh_IncrementalMesh(shape, linear * diag, False, angular, False)
+            mesher = mesh_shape(shape, linear * diag, angular, workers)
             return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
 
         done, flags, (faces, meshed, expected) = attempt(quality)
