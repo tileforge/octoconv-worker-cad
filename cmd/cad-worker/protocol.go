@@ -194,6 +194,7 @@ func loadProtocolDial() (protocolDial, error) {
 }
 
 type protocolClient struct {
+	previews     convert.STEPPreviewCache
 	core         *url.URL
 	coreHTTP     *http.Client
 	fileHTTP     *http.Client
@@ -281,6 +282,7 @@ func protocolHTTP(cfg *tls.Config) *http.Client {
 }
 
 func (c *protocolClient) close() {
+	c.previews.Clear()
 	c.coreHTTP.CloseIdleConnections()
 	c.fileHTTP.CloseIdleConnections()
 }
@@ -580,18 +582,19 @@ type fileLinkJSON struct {
 }
 
 type assignmentJSON struct {
-	JobID             string          `json:"job_id"`
-	StepID            string          `json:"step_id"`
-	AttemptID         string          `json:"attempt_id"`
-	AttemptToken      string          `json:"attempt_token"`
-	CapabilityID      string          `json:"capability_id"`
-	CapabilityVersion int             `json:"capability_version"`
-	AttemptDeadline   string          `json:"attempt_deadline"`
-	LeaseExpiresAt    string          `json:"lease_expires_at"`
-	Limits            limitsJSON      `json:"limits"`
-	Inputs            []fileLinkJSON  `json:"inputs"`
-	Outputs           []fileLinkJSON  `json:"outputs"`
-	Parameters        json.RawMessage `json:"parameters,omitempty"`
+	JobID             string                     `json:"job_id"`
+	StepID            string                     `json:"step_id"`
+	AttemptID         string                     `json:"attempt_id"`
+	AttemptToken      string                     `json:"attempt_token"`
+	CapabilityID      string                     `json:"capability_id"`
+	CapabilityVersion int                        `json:"capability_version"`
+	AttemptDeadline   string                     `json:"attempt_deadline"`
+	LeaseExpiresAt    string                     `json:"lease_expires_at"`
+	Limits            limitsJSON                 `json:"limits"`
+	Inputs            []fileLinkJSON             `json:"inputs"`
+	Outputs           []fileLinkJSON             `json:"outputs"`
+	Parameters        json.RawMessage            `json:"parameters,omitempty"`
+	Extensions        map[string]json.RawMessage `json:"extensions,omitempty"`
 }
 
 type limitsJSON struct {
@@ -724,7 +727,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		return err
 	}
 
-	produced, measured, err := c.convert(attemptCtx, in.Format, out.Format, src, deadline, asgn.Limits.MaxOutputBytes, opts)
+	produced, measured, err := c.convert(attemptCtx, in.Format, out.Format, src, deadline, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope())
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
 	}
@@ -866,10 +869,24 @@ func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]an
 	return opts, err
 }
 
-func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, deadline time.Time, maxOut int64, opts map[string]any) ([]byte, []byte, error) {
+func (a assignmentJSON) stepCacheScope() string {
+	if a.CapabilityID != "octoconv.render.cad" || a.CapabilityVersion != 3 {
+		return ""
+	}
+	var scope string
+	if json.Unmarshal(a.Extensions["cad_step_cache_scope"], &scope) != nil {
+		return ""
+	}
+	return scope
+}
+
+func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, deadline time.Time, maxOut int64, opts map[string]any, scope string) ([]byte, []byte, error) {
 	conv, ok := convert.Default.LookupOp(c.operation, from, to)
 	if !ok {
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
+	}
+	if renderer, ok := conv.(convert.CADRenderConverter); ok && scope != "" {
+		conv = renderer.WithSTEPPreviewCache(&c.previews, scope)
 	}
 	dir, err := os.MkdirTemp("", "octoconv-cad-")
 	if err != nil {

@@ -101,6 +101,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 			return err
 		}
 	}
+	c.reuse = c.reuse.lookup(format, inPath, o, c.stepFallback)
 	st.enter(cadStageMesh)
 	mesh, err := newRenderMesh(jobDir)
 	if err != nil {
@@ -184,6 +185,9 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 	if err := writeNewFile(sidecar, body, 0o600); err != nil {
 		return fmt.Errorf("cad: write measurements: %w", err)
+	}
+	if verdict.retryReference == nil {
+		c.reuse.save(ctx, mesh, draft)
 	}
 	return nil
 }

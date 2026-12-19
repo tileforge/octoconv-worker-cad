@@ -63,12 +63,14 @@ func runBatch(converter convert.CADConverter) error {
 	if err := out.Encode(map[string]bool{"ready": true}); err != nil {
 		return err
 	}
+	var cache convert.STEPPreviewCache
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var req struct {
-			Input   string         `json:"input"`
-			Output  string         `json:"output"`
-			Options map[string]any `json:"options"`
+			Input      string         `json:"input"`
+			CacheScope string         `json:"cache_scope"`
+			Output     string         `json:"output"`
+			Options    map[string]any `json:"options"`
 		}
 		if err := json.Unmarshal(scanner.Bytes(), &req); err != nil {
 			return err
@@ -76,7 +78,8 @@ func runBatch(converter convert.CADConverter) error {
 		ctx, cancel := context.WithTimeout(context.Background(), convert.CADDefaultEngineTimeout)
 		timer := stageTimer{elapsed: make(map[string]int64)}
 		start := time.Now()
-		err := worker.ConvertWithStages(ctx, req.Input, req.Output, req.Options, &timer)
+		renderer := worker.WithSTEPPreviewCache(&cache, req.CacheScope)
+		err := renderer.ConvertWithStages(ctx, req.Input, req.Output, req.Options, &timer)
 		end := time.Now()
 		cancel()
 		timer.finish(end)
