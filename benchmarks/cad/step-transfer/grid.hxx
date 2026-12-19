@@ -1,5 +1,3 @@
-// The experiment uses one STEP reader per process. Only the caller updates
-// these counters, before starting each synchronous grid pass.
 #pragma once
 
 #include <Adaptor3d_Surface.hxx>
@@ -8,18 +6,24 @@
 #include <array>
 #include <optional>
 
-inline int gridCalls = 0;
-inline int parallelGrids = 0;
+// Only the thread that owns the transfer can start parallel grid passes.
+// Other OCCT threads (including the mesher) have no projection pool.
+inline thread_local OSD_ThreadPool* gridPool = nullptr;
+inline thread_local int gridCalls = 0;
+inline thread_local int parallelGrids = 0;
 
 class GridRows {
 public:
     GridRows(const Adaptor3d_Surface* surface, int u, int v) : original(surface) {
+        if (!gridPool) {
+            return;
+        }
         ++gridCalls;
         // Avoid scheduling tiny grids. Divide first to avoid an overflowing u*v.
         if (u < 8 || v <= 12000 / u || surface->GetType() != GeomAbs_BSplineSurface) {
             return;
         }
-        launcher.emplace(*OSD_ThreadPool::DefaultPool(), maxThreads);
+        launcher.emplace(*gridPool, maxThreads);
         if (!launcher->HasThreads()) {
             launcher.reset();
             return;
