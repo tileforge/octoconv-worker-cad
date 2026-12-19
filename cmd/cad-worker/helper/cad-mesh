@@ -510,6 +510,25 @@ def shape_count(shape, kind):
     return count
 
 
+def constant_wire_axes(curve, axes):
+    """Prove planarity from exact lines and poles, never rounded display points."""
+    from OCP.GeomAbs import GeomAbs_BSplineCurve, GeomAbs_Line
+
+    if curve.GetType() == GeomAbs_Line:
+        line = curve.Line()
+        origin, direction = line.Location().Coord(), line.Direction().Coord()
+        return {k: v for k, v in axes.items() if origin[k] == v and direction[k] == 0}
+    if curve.GetType() == GeomAbs_BSplineCurve:
+        spline = curve.BSpline()
+        for i in range(1, spline.NbPoles() + 1):
+            point = spline.Pole(i).Coord()
+            axes = {k: v for k, v in axes.items() if point[k] == v}
+            if not axes:
+                break
+        return axes
+    return {}
+
+
 def iges_segments(shape, diag, quality, limit):
     """Sample real edges for wire-only IGES inputs. No face is invented."""
     import struct
@@ -523,6 +542,7 @@ def iges_segments(shape, diag, quality, limit):
         raise ValueError("isolated vertices")
     linear, angular = QUALITY[quality]
     data = bytearray()
+    axes = None
     edges = TopExp_Explorer(shape, TopAbs_EDGE)
     while edges.More():
         edge = TopoDS.Edge(edges.Current())
@@ -536,7 +556,12 @@ def iges_segments(shape, diag, quality, limit):
             raise ValueError("empty curve")
         if len(data) // 24 + count - 1 > min(limit, 262144):
             raise OverflowError("too many segments")
-        previous = struct.pack("<3f", *samples.Value(1).Coord())
+        first = samples.Value(1).Coord()
+        if axes is None:
+            axes = dict(enumerate(first))
+        if axes:
+            axes = constant_wire_axes(curve, axes)
+        previous = struct.pack("<3f", *first)
         start = len(data)
         for index in range(2, count + 1):
             point = struct.pack("<3f", *samples.Value(index).Coord())
@@ -546,7 +571,7 @@ def iges_segments(shape, diag, quality, limit):
                 previous = point
         if len(data) == start:
             raise ValueError("collapsed curve")
-    return data
+    return data, axes
 
 
 def sew_closed_iges(shape):
@@ -1087,12 +1112,16 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                     and transferred == reader.NbRootsForTransfer() and not shape_count(shape, TopAbs_FACE)
                     and shape_count(shape, TopAbs_EDGE)):
                 try:
-                    lines = iges_segments(shape, diag, quality, max_triangles)
+                    lines, axes = iges_segments(shape, diag, quality, max_triangles)
                 except OverflowError:
                     verdict(fd, "too_complex", "segment_limit", load_fails=fails)
                     return EXIT_TOO_COMPLEX
                 segments = len(lines) // 24
                 draft = measure_draft(fmt, src, shape, 0)
+                # OCCT can add a bounding tolerance to an exactly flat spline.
+                # Do not turn that padding into thickness or billet volume.
+                for axis, value in axes.items():
+                    draft["bbox"]["min"][axis] = draft["bbox"]["max"][axis] = value
                 draft["segments"] = segments
                 os.ftruncate(mesh_fd, len(lines))
                 with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
