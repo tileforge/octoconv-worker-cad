@@ -14,6 +14,8 @@ For PNG jobs the Linux worker shares a private, sealed memory buffer between the
 
 An [optional model image](docs/step-fallback.md) can retry incomplete STEP previews with a sandboxed Rust tessellator. It validates each solid against Open CASCADE and keeps the original CAD measurements. The regular image leaves this fallback disabled.
 
+On Linux, the STEP preview helper can triangulate models with at least 512 faces on up to four native Open CASCADE threads. It uses the serial mesher on a single available CPU or when the native thread pool is unavailable. The helper joins all meshing threads before measuring the solids or attempting a retry.
+
 For STEP previews with 16 through 1,024 solids, the Linux helper can measure up to four bodies concurrently, including one in the parent process. It combines the results in source order. Assemblies with free faces, edges or points still need a separate pass for overall bounds.
 
 STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
