@@ -65,6 +65,16 @@ For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives 
 
 ![Technical and realistic views of a flanged bushing in bare steel, polished copper, blue anodized aluminum and blue and black powder coats](docs/preview-surfaces.jpg)
 
+### Repeating a STEP preview
+
+A version 3 CAD assignment can carry `extensions.cad_step_cache_scope` from the core. It partitions the worker's memory by client and session. Older cores, assignments without a valid scope and non-STEP inputs bypass reuse. No public option or manifest change is required.
+
+The worker keeps one validated STEP mesh and its measurements draft in memory for at most 60 seconds after a successful conversion. The combined limit is 64 MiB. A hit does not extend the deadline. A new eligible result replaces the previous entry. A session close or process exit drops it. The worker does not cache input files or rendered images.
+
+Every request downloads and checks the assigned file. The key includes its SHA-256 digest, scope, resolved quality, source-color mode, ordered body indices and fallback configuration. A different view, tint, finish or output size can reuse geometry. Each hit receives a fresh mesh buffer and a private measurements draft. The worker seals and validates the mesh, applies unit options, renders with VTK and checks the new PNG. A mesh from the optional Rust fallback retains the Open CASCADE reference and per-body properties. The worker checks each body against that reference on every hit before writing a new draft. A request sent to a different worker imports the model again.
+
+To exercise the cache locally with `cadbench --batch`, supply the same top-level `cache_scope` value of 64 lowercase hexadecimal characters on successive requests in one process. Leave the field out for independent imports. The production worker accepts the scope only through its authenticated protocol assignment.
+
 ### Stock measurements
 
 STEP, IGES and STL previews can include two optional fields in the `octoconv.measurements/v1` JSON sidecar.

@@ -83,6 +83,7 @@ var (
 )
 
 type CADConverter struct {
+	reuse         *stepReuse
 	stepFallback  bool
 	shaders       *cadShaderSeed
 	Sandbox       *engineSandbox
@@ -257,6 +258,9 @@ func (c CADConverter) meshStage(ctx context.Context, jobDir, format, inPath, out
 }
 
 func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPath string, opts CADOpts, measure string, mesh *os.File) (cadVerdict, error) {
+	if c.reuse != nil && c.reuse.hit != nil {
+		return c.reuse.hit.restore(ctx, mesh, measure)
+	}
 	engine, readOnly := "cad-mesh", cadMeshReadOnly
 	var args []string
 	if format == "stl" {
