@@ -177,7 +177,12 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	source := cadRenderSource{mesh: mesh, segments: verdict.Segments}
 	if o.Progressive && (c.reuse == nil || c.reuse.hit == nil) {
 		if publisher, ok := sink.(previewPublisher); ok {
+			// Keep the stage notification in the original IGES budget, but
+			// exclude optional drawing and delivery, including failed drafts.
+			// The parent context still caps the entire attempt.
+			draftStart := time.Now()
 			c.renderPreviewDraft(ctx, jobDir, source, o, publisher)
+			renderDeadline = renderDeadline.Add(time.Since(draftStart))
 		}
 	}
 	camera, err := c.renderStage(ctx, jobDir, source, outPath, o)
