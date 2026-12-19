@@ -19,6 +19,7 @@
           "quality": {"type": "string", "enum": ["draft", "standard", "fine"], "description": "Tessellation density for STEP and IGES, defaulting to standard. Omit for STL, which already contains triangles."},
           "background": {"type": "string", "enum": ["opaque", "transparent"], "default": "opaque"},
           "assume_unit": {"type": "string", "enum": ["mm", "cm", "m", "inch", "foot", "micrometre"]},
+          "progressive": {"type": "boolean", "default": false},
           "dimensions": {"type": "boolean", "default": true},
           "render_mode": {"type": "string", "enum": ["technical", "realistic"]},
           "body_surfaces": {

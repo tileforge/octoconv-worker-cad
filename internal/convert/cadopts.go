@@ -53,6 +53,7 @@ type CADOpts struct {
 	Quality      string           `json:"quality,omitempty"`
 	Background   string           `json:"background,omitempty"`
 	AssumeUnit   string           `json:"assume_unit,omitempty"`
+	Progressive  bool             `json:"progressive,omitempty"`
 	Dimensions   *bool            `json:"dimensions,omitempty"`
 	RenderMode   string           `json:"render_mode,omitempty"`
 	Material     string           `json:"material,omitempty"`
@@ -132,6 +133,11 @@ func ParseCADOpts(raw []byte) (CADOpts, error) {
 				return CADOpts{}, err
 			}
 			o.Size = &n
+		case "progressive":
+			if string(value) != "true" && string(value) != "false" {
+				return CADOpts{}, fmt.Errorf("parse opts: progressive must be a boolean")
+			}
+			o.Progressive = string(value) == "true"
 		case "dimensions":
 			var enabled bool
 			if string(value) != "true" && string(value) != "false" {
@@ -316,6 +322,10 @@ func ValidateCADApplicability(engine, operation, source, target string, o CADOpt
 		return fmt.Errorf("cad options are only valid for cad-engine conversions")
 	}
 	format := NormalizeFormat(source)
+	if o.Progressive && (operation != OperationRender || NormalizeFormat(target) != "png" ||
+		(format != "step" && format != "iges" && format != "stl")) {
+		return fmt.Errorf("progressive requires a 3D CAD render")
+	}
 	if len(o.BodySurfaces) > 0 && (operation != OperationRender || (format != "step" && format != "iges") || NormalizeFormat(target) != "png") {
 		return fmt.Errorf("body_surfaces requires a STEP or IGES preview")
 	}

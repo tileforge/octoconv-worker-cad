@@ -67,6 +67,12 @@ For example, `{"material":"aluminum","color":"blue","finish":"anodized"}` gives 
 
 ![Technical and realistic views of a flanged bushing in bare steel, polished copper, blue anodized aluminum and blue and black powder coats](docs/preview-surfaces.jpg)
 
+### Optional progressive rendering
+
+For STEP, IGES and STL previews, `{"progressive":true}` requests one technical draft before the final draw in either render mode. The default is false. The worker shares the sealed mesh between both draws and checks the small PNG before sending it to the authenticated attempt preview endpoint. No intermediate file is added to the final outputs. A cache hit, a 256 px target, a short deadline or a failed draft can skip the event.
+
+The draft has no dimensions, is 256–512 px square and uses a separate temporary directory. The draft budget is at most four seconds including a one-second upload limit. The final renderer still uses the original options. The worker can also load the exact preceding v3 manifest during rollout. Only the new manifest advertises progressive mode. Upgrade the core before installing it.
+
 ### Repeating a STEP preview
 
 A version 3 CAD assignment can carry `extensions.cad_step_cache_scope` from the core. It partitions the worker's memory by client and session. Older cores, assignments without a valid scope and non-STEP inputs bypass reuse. No public option or manifest change is required.

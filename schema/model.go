@@ -16,3 +16,10 @@ func ModelRenderDigest() string {
 	sum := sha256.Sum256(modelRender)
 	return hex.EncodeToString(sum[:])
 }
+
+// Accept the exact previous v3 contract during a rolling upgrade. Only the
+// bundled digest advertises progressive previews.
+func SupportedModelRenderDigest(digest string) bool {
+	const previous = "3125c41983fa05b9c5e8bd7f17ea4c63768e925b0aa5b055d34a70941cbb32bf"
+	return digest == ModelRenderDigest() || digest == previous
+}

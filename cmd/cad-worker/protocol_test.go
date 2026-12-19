@@ -714,6 +714,7 @@ func TestProtocolModelRenderParameters(t *testing.T) {
 		{"source colors", "cad", "step", 3, `{"color":"source"}`, `{"color":"source"}`, ""},
 		{"v2 has no source colors", "cad", "step", 2, `{"color":"source"}`, "", "color"},
 		{"automatic view", "cad", "step", 3, `{"view":"auto"}`, `{"view":"auto"}`, ""},
+		{"v2 has no progressive preview", "cad", "step", 2, `{"progressive":true}`, "", "progressive"},
 		{"v2 has no auto view", "cad", "step", 2, `{"view":"auto"}`, "", "view"},
 		{"unknown model version", "cad", "step", 4, custom, "", "version"},
 		{"surface and render options", "cad", "step", 2, custom, custom, ""},
@@ -800,6 +801,13 @@ func TestCADRenderManifestCompatibility(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"version": 3`) {
 		t.Error("extended preview options need a distinct capability version")
+	}
+	previous := strings.Replace(string(raw), "          \"progressive\": {\"type\": \"boolean\", \"default\": false},\n", "", 1)
+	if previous == string(raw) {
+		t.Fatal("progressive option missing")
+	}
+	if _, err := manifestOperation([]byte(previous)); err != nil {
+		t.Fatalf("previous v3: %v", err)
 	}
 	for _, change := range [][2]string{{`"auto"`, `"unsupported"`}, {`"version": 3`, `"version": 4`}} {
 		bad := strings.Replace(string(raw), change[0], change[1], 1)

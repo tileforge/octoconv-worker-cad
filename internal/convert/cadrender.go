@@ -174,7 +174,13 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 
 	renderDeadline := time.Now().Add(c.renderTimeout())
 	st.enter(cadStageRender)
-	camera, err := c.renderStage(ctx, jobDir, cadRenderSource{mesh: mesh, segments: verdict.Segments}, outPath, o)
+	source := cadRenderSource{mesh: mesh, segments: verdict.Segments}
+	if o.Progressive && (c.reuse == nil || c.reuse.hit == nil) {
+		if publisher, ok := sink.(previewPublisher); ok {
+			c.renderPreviewDraft(ctx, jobDir, source, o, publisher)
+		}
+	}
+	camera, err := c.renderStage(ctx, jobDir, source, outPath, o)
 	if err != nil {
 		return err
 	}

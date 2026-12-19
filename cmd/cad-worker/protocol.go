@@ -124,7 +124,7 @@ func manifestOperation(manifest []byte) (string, error) {
 	capability := doc.Capabilities[0]
 	if capability.ID == "octoconv.render.cad" && capability.Version >= 3 {
 		sum := sha256.Sum256(manifest)
-		if capability.Version != 3 || hex.EncodeToString(sum[:]) != schema.ModelRenderDigest() {
+		if capability.Version != 3 || !schema.SupportedModelRenderDigest(hex.EncodeToString(sum[:])) {
 			return "", errors.New("cad protocol: render manifest does not match the worker build")
 		}
 	}
@@ -288,7 +288,7 @@ func (c *protocolClient) close() {
 }
 
 func (c *protocolClient) supportsMetalFinishes() bool {
-	return c.operation == convert.OperationRender && c.manifestSHA == schema.ModelRenderDigest()
+	return c.operation == convert.OperationRender && schema.SupportedModelRenderDigest(c.manifestSHA)
 }
 
 func runProtocol(ctx context.Context, client *protocolClient) error {
@@ -538,7 +538,7 @@ type helloRequestJSON struct {
 
 func (c *protocolClient) hello(ctx context.Context) (helloJSON, error) {
 	var extensions map[string]string
-	if digest := schema.ModelRenderDigest(); c.manifestSHA == digest {
+	if digest := c.manifestSHA; schema.SupportedModelRenderDigest(digest) {
 		extensions = map[string]string{"cad_render_manifest_sha256": digest}
 	}
 	body, err := json.Marshal(helloRequestJSON{
@@ -728,7 +728,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 	engineCtx, stopEngine := context.WithTimeout(attemptCtx, c.engineLimit)
 	defer stopEngine()
 	var progressErr error
-	sink := stageSink(func(update convert.StageUpdate) {
+	var sink convert.StageSink = stageSink(func(update convert.StageUpdate) {
 		if progressErr != nil {
 			return
 		}
@@ -737,6 +737,15 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 			stopEngine()
 		}
 	})
+	if opts["progressive"] == true && c.manifestSHA == schema.ModelRenderDigest() {
+		sink = previewSink{StageSink: sink, send: func(draftCtx context.Context, png []byte) {
+			err := c.postPreview(draftCtx, asgn, png)
+			if errors.Is(err, errSessionClosed) || errors.Is(err, errAttemptNotActive) {
+				progressErr = err
+				stopEngine()
+			}
+		}}
+	}
 	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink)
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
@@ -864,6 +873,9 @@ func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]an
 	parsed, err := convert.ParseCADOpts(a.Parameters)
 	if err != nil {
 		return nil, err
+	}
+	if parsed.Progressive && a.CapabilityVersion != 3 {
+		return nil, errors.New("progressive requires CAD render version 3")
 	}
 	if a.CapabilityVersion == 2 && len(parsed.BodySurfaces) > 0 {
 		return nil, errors.New("body_surfaces requires CAD render version 3")
