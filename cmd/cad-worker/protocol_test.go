@@ -530,6 +530,8 @@ func TestProgressDeadlineReportsTimeout(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}), nil)
 	c.fileHTTP = c.coreHTTP
+	useStageTestConverters(t)
+	c.engineLimit = time.Minute
 	c.operation = convert.OperationConvert
 	href := c.core.String() + "/objects"
 	asgn := assignmentJSON{
@@ -604,6 +606,8 @@ func TestProgressLeaseLossStopsAssignment(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}), nil)
 	c.fileHTTP = c.coreHTTP
+	useStageTestConverters(t)
+	c.engineLimit = time.Minute
 	c.operation = convert.OperationConvert
 	href := c.core.String() + "/objects"
 	later := time.Now().Add(time.Hour).Format(time.RFC3339Nano)
