@@ -486,6 +486,47 @@ def sew_closed_iges(shape):
     return shape
 
 
+def without_hidden_planes(reader, shape, faces, meshed):
+    """Exclude only unbounded, explicitly blanked IGES reference planes."""
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepTools import BRepTools, BRepTools_ReShape
+    from OCP.Precision import Precision
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    if (not 0 < faces - meshed <= 16 or not meshed or faces > SEW_FACE_CAP
+            or TopExp_Explorer(shape, TopAbs_SOLID).More()
+            or TopExp_Explorer(shape, TopAbs_SHELL).More()):
+        return None
+    transfer = reader.WS().TransferReader()
+    change = BRepTools_ReShape()
+    explorer = TopExp_Explorer(shape, TopAbs_FACE)
+    skipped = 0
+    while explorer.More():
+        face = TopoDS.Face(explorer.Current())
+        explorer.Next()
+        tri = BRep_Tool.Triangulation_s(face, TopLoc_Location())
+        if tri is not None and tri.NbTriangles() > 0:
+            continue
+        if face.NbChildren() or not all(Precision.IsInfinite_s(x) for x in BRepTools.UVBounds_s(face)):
+            return None
+        entity = transfer.EntityFromShapeResult(face, 1)
+        if (entity is None or entity.TypeNumber() != 108 or entity.FormNumber() != 0
+                or entity.BlankStatus() != 1 or entity.SubordinateStatus() != 2
+                or entity.HasBoundingCurve()):
+            return None
+        change.Remove(face)
+        skipped += 1
+    if skipped != faces - meshed:
+        return None
+    result = change.Apply(shape)
+    if result.IsNull() or shape_count(result, TopAbs_FACE) != meshed:
+        return None
+    return result
+
+
 def step_reference_box(shape, boxes):
     """Combine exact solid bounds only when they cover every primitive."""
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
@@ -920,6 +961,17 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
 
         done, flags, (faces, meshed, expected) = attempt(quality)
+        if (fmt == "iges" and mesh_fd is not None and not body_indices and not fails
+                and transferred == reader.NbRootsForTransfer() and done and 0 < meshed < faces
+                and expected <= max_triangles
+                and flags & mesh_failure_mask() == IMeshData_Status.IMeshData_Failure.value):
+            candidate = without_hidden_planes(reader, shape, faces, meshed)
+            if candidate is not None:
+                from OCP.BRepTools import BRepTools
+
+                shape = candidate
+                BRepTools.Clean_s(shape)
+                done, flags, (faces, meshed, expected) = attempt(quality)
         # Only generic failures qualify for the whole-shape retry. The
         # opt-in wire retry below verifies every solid before publication.
         finer = {"draft": "standard", "standard": "fine"}.get(quality)
