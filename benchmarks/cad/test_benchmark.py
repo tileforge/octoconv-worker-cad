@@ -85,7 +85,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(report.summary(results, ["example"]), ["example"])
 
     def test_published_results_cover_both_modes_once(self):
-        for filename in ("results-300.tsv", "verified-300.tsv"):
+        for filename in ("results-300.tsv", "verified-300.tsv", "iges-300.tsv"):
             with self.subTest(filename=filename):
                 self.check_published_results(filename)
 
@@ -104,6 +104,23 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual(row["status"], "error")
                 self.assertNotEqual(row["error"], "-")
                 self.assertNotEqual(row["failed_stage"], "-")
+
+    def test_iges_recovery_preserves_prior_measurements(self):
+        def successes(name):
+            with Path(__file__).with_name(name).open(encoding="utf-8") as f:
+                return {(r["model"], r["mode"]): r["measurements_sha256"]
+                        for r in csv.DictReader(f, delimiter="\t") if r["status"] == "ok"}
+
+        old = successes("verified-300.tsv")
+        new = successes("iges-300.tsv")
+        self.assertEqual(len(new), 580)
+        self.assertTrue(old.items() <= new.items())
+        recovered = ("255", "267", "276", "282", "286", "292")
+        self.assertEqual(new.keys() - old.keys(),
+                         {(n + ".iges", mode) for n in recovered for mode in report.MODES})
+        for model, mode in new:
+            self.assertEqual(new[model, mode], new[model, "technical"])
+            self.assertEqual(new[model, mode], new[model, "realistic"])
 
     def test_nearest_rank(self):
         self.assertEqual(report.p95(list(reversed(range(1, 21)))), 19)

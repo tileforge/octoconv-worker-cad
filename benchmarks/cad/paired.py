@@ -21,14 +21,16 @@ def response(proc):
     return json.loads(line)
 
 
-def render(proc, source, mode, keep):
+def render(proc, source, mode, keep, default_view=False):
     with tempfile.TemporaryDirectory() as work:
         src = Path(work) / source.name
         shutil.copyfile(source, src)
         with src.open("rb") as stream:
             input_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
         dst = Path(work) / "preview.png"
-        options = dict(size=1280, render_mode=mode, dimensions=True, view="iso", assume_unit="mm")
+        options = dict(size=1280, render_mode=mode, dimensions=True, assume_unit="mm")
+        if not default_view:
+            options["view"] = "iso"
         request = dict(input=str(src), output=str(dst), options=options)
         proc.stdin.write(json.dumps(request) + "\n")
         proc.stdin.flush()
@@ -69,6 +71,8 @@ def main():
     parser.add_argument("--keep", type=Path, help="directory for successful images and measurements")
     parser.add_argument("--start", type=int, default=1, help="first row of the manifest, one-based")
     parser.add_argument("--count", type=int)
+    parser.add_argument("--default-view", action="store_true",
+                        help="leave the camera unpinned to exercise worker recovery")
     args = parser.parse_args()
     files = list(corpus(args.models, False, args.start, args.count))
     if args.keep:
@@ -83,7 +87,7 @@ def main():
                 for i, source in enumerate(files, args.start):
                     modes = ("technical", "realistic")
                     for mode in modes if i % 2 else reversed(modes):
-                        row = render(proc, source, mode, args.keep)
+                        row = render(proc, source, mode, args.keep, args.default_view)
                         output.write(json.dumps(row) + "\n")
                         output.flush()
             finally:

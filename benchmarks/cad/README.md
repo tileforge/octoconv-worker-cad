@@ -16,6 +16,32 @@ The files total 452,759,388 bytes. The sample intentionally includes regression 
 
 Large STEP means at least 5,000,000 bytes. The large assembly subset also requires at least ten occurrences of the STEP token `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (column `nauo`). This is a proxy for assembly structure. A flattened board can have many solids without any such references. The `solids` column comes from the actual measurements.
 
+## IGES recovery
+
+The [600 attempts](iges-300.tsv) use worker `cee885d` plus the [camera retry](https://github.com/tileforge/octoconv-worker-cad/pull/38), [draft mesh retry](https://github.com/tileforge/octoconv-worker-cad/pull/39), [small surface refinement](https://github.com/tileforge/octoconv-worker-cad/pull/40) and [curve rendering](https://github.com/tileforge/octoconv-worker-cad/pull/41). The optional STEP fallback was enabled for both the previous verified run and this run.
+
+| Input | Previous | New | Total |
+| --- | ---: | ---: | ---: |
+| STEP | 146 | 146 | 150 |
+| STL | 100 | 100 | 100 |
+| IGES | 38 | 44 | 50 |
+| All | 284 | 290 | 300 |
+
+Both modes accepted the same 290 inputs. All 290 measurement documents matched across modes. The SHA-256 digests of the measurement documents for all 284 previous successes matched the verified run below. These six additional previews have unavailable volume and area. The worker does not infer mass properties from a drawing, an open surface or an invalid solid.
+
+| Recovered IGES | Result |
+| --- | --- |
+| 255 | All 771 faces, including two small surfaces of revolution |
+| 267 | 6,100 triangles after the standard mesh timed out. OCCT reports an invalid solid. |
+| 276, 282, 286 | One additional axial view passed the normal surface checks. |
+| 292 | 1,266 line segments, zero triangles. The new `segments` column counts line primitives. |
+
+Six IGES inputs stayed rejected. The missing faces in 253 and 258 include invalid surfaces. The import of 257 has reader errors and incomplete transfer. In 280 two unbounded planes have no finite trim. The outline of 264 and the projection of 293 failed the 1280 px visibility check. A separate 256 px trial of 264 passed. The STEP refusals were 101, 102, 119 and 120.
+
+This run used the curve renderer at `1562823` with `--default-view` and omitted `quality`. At that revision the initial view was isometric for surfaces and axial for wire drawings. The current worker uses the manifest default `iso` for both. To reproduce the original wire projection with the current worker, explicitly select `view=auto` on the wire inputs. The earlier comparison pins `iso`. The standard image alone cannot reproduce the two STEP fallback results. Build the [optional image](../../docs/step-fallback.md) for the combined test.
+
+The run used 1280 px previews with dimensions, software Mesa and Linux arm64. The two modes ran concurrently in one container sharing seven CPUs and 8 GiB across three preflighted processes per mode. The three inputs without faces (257, 264, 292) were rerun after tightening curve sampling. Their final records replace the original six attempts, with unchanged acceptance and measurement hashes. Concurrent timings do not measure serial latency. A camera retry occurs during the judge stage. Its time is included in `judge_us`.
+
 ## Verified fallback and rendering regression run
 
 The [new per-attempt results](verified-300.tsv) cover the same inputs as the original run below. The candidate combines [worker main at fa1bd07](https://github.com/tileforge/octoconv-worker-cad/commit/fa1bd07b8959930da4aa722ae889804f3724611b), [selective STEP remeshing](https://github.com/tileforge/octoconv-worker-cad/pull/33), [dimension layout](https://github.com/tileforge/octoconv-worker-cad/pull/34) and [contact shadows](https://github.com/tileforge/octoconv-worker-cad/pull/35). The optional STEP fallback was enabled.
