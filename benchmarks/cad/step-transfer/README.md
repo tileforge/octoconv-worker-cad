@@ -2,6 +2,8 @@
 
 This standalone benchmark measures how long Open CASCADE takes to translate six STEP assemblies into boundary representations (B-reps). It runs in its own Linux image and leaves the CAD worker, API and model image unchanged.
 
+See the [in-memory worker comparison](in-memory/README.md) for end-to-end timings, exact PNG and measurement checks and the separate thread lifecycle test.
+
 ## Why this calculation
 
 108.step and 111.step have no PCURVE records. These curves describe edges in a surface's parameter space. A local CPU profile of the stock transfer put about 73% and 81% of samples respectively in stacks containing `ShapeFix_Edge::FixAddPCurve`. Much of that work went into the projection grid in [Extrema_GenExtPS](https://github.com/Open-Cascade-SAS/OCCT/blob/V8_0_1/src/ModelingData/TKGeomBase/Extrema/Extrema_GenExtPS.cxx). Curve reconstruction and shape repair remain enabled.
@@ -63,4 +65,4 @@ For 108.step the parallel median was 35.5% below stock and 34.8% below the singl
 
 The six fixtures exercise one library build and a limited set of surfaces. The timing differences on rows with zero parallel grids are controls. The benchmark cannot establish performance or geometry equivalence for other models. A worker integration would need to finish native threads before the existing measurement forks and preserve sandbox isolation, source colors, recovery and output validation.
 
-A separate local check sent the saved B-reps through tessellation and rendering. Five of six outputs matched the pinned PNG and measurement digests. For 108.step, reloading the **stock** B-rep alone changed 92 pixels out of 1,638,400 and the minimum Y coordinate of body 126 by approximately 3.6 × 10⁻¹⁵ mm. This occurred without the grid patch. The check was outside this timing harness. Equal serialized B-reps establish equality at the transfer checkpoint only. A follow-up should compare in-memory end-to-end results before considering worker changes.
+A separate local check sent the saved B-reps through tessellation and rendering. Five of six outputs matched the pinned PNG and measurement digests. For 108.step, reloading the **stock** B-rep alone changed 92 pixels out of 1,638,400 and the minimum Y coordinate of body 126 by approximately 3.6 × 10⁻¹⁵ mm. This occurred without the grid patch. The check was outside this timing harness. Equal serialized B-reps establish equality at the transfer checkpoint only. The in-memory comparison avoids this serialization step.

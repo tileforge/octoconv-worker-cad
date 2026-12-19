@@ -30,7 +30,8 @@ int main(int argc, char** argv) {
         return 2;
     }
     const int threads = std::stoi(argv[1]);
-    OSD_ThreadPool::DefaultPool(threads)->Init(threads);
+    gridPool = OSD_ThreadPool::DefaultPool(threads).get();
+    gridPool->Init(threads);
     STEPControl_Reader reader;
     if (!Interface_Static::SetCVal("xstep.cascade.unit", "MM")) {
         return 3;
