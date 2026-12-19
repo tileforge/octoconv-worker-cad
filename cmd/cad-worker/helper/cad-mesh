@@ -718,7 +718,19 @@ def face_styles(shape, doc, body_indices):
         pending.extend(reversed(branch))
 
 
-def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=None):
+def face_indices(faces, start, end):
+    import numpy as np
+
+    ids = np.fromiter(
+        (faces.TriangleOriented(i).Get() for i in range(start, end)),
+        dtype=(np.int32, 3), count=end - start)
+    ids -= faces.NodeLower()
+    if ids.min() < 0 or ids.max() >= faces.NbNodes():
+        raise ValueError("triangle index outside face")
+    return ids
+
+
+def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=None, reuse=False):
     """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
     import numpy as np
     from OCP.RWMesh import RWMesh_FaceIterator
@@ -730,6 +742,10 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=Non
         if attributes is not None:
             styles = np.ndarray((count, 4), dtype=np.uint8, buffer=storage, offset=count * 36)
         offset = 0
+        # Keep only the topology of shared STEP faces for this one write.
+        # Each occurrence still needs OCCT's world coordinates and its own style.
+        topology = {}
+        remaining = 8 << 20
         faces = RWMesh_FaceIterator(shape)
         while faces.More():
             if face_sizes is not None:
@@ -742,14 +758,19 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=Non
             nodes = np.fromiter(
                 (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper() + 1)),
                 dtype=(np.float32, 3), count=faces.NbNodes())
+            key = None
+            if reuse and 512 <= faces.NbTriangles() <= STL_WRITE_CHUNK:
+                face = faces.Face()
+                # TriangleOriented accounts for both face reversal and mirroring.
+                key = (faces.Triangulation(), face.Orientation(), face.Location().Transformation().IsNegative())
             for start in range(faces.ElemLower(), faces.ElemUpper() + 1, STL_WRITE_CHUNK):
                 end = min(start + STL_WRITE_CHUNK, faces.ElemUpper() + 1)
-                ids = np.fromiter(
-                    (faces.TriangleOriented(i).Get() for i in range(start, end)),
-                    dtype=(np.int32, 3), count=end - start)
-                ids -= faces.NodeLower()
-                if ids.min() < 0 or ids.max() >= len(nodes):
-                    raise ValueError("triangle index outside face")
+                ids = topology.get(key)
+                if ids is None:
+                    ids = face_indices(faces, start, end)
+                    if key is not None and len(topology) < 4096 and ids.nbytes <= remaining:
+                        topology[key] = ids
+                        remaining -= ids.nbytes
                 triangles[offset:offset + len(ids)] = nodes[ids]
                 offset += len(ids)
             faces.Next()
@@ -1122,7 +1143,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                     sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
                     verdict(fd, "unreadable", "measure_failed", load_fails=fails)
                     return EXIT_UNREADABLE
-            triangles = write_faces(shape, mesh_fd, expected, doc, body_indices)
+            triangles = write_faces(shape, mesh_fd, expected, doc, body_indices, reuse=fmt == "step")
             if triangles != expected:
                 verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
                 return EXIT_UNREADABLE
