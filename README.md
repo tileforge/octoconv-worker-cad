@@ -24,6 +24,8 @@ STL topology and measurements use the original coordinates, including double pre
 
 Run `cargo test --locked --manifest-path cmd/cad-stl/Cargo.toml` for the parser and measurement tests. To exercise the shared buffer and failure cases in the model image, mount `cmd/cad-worker/helper` at `/helpers` read-only and run `/opt/venv/bin/python -IB /helpers/cad_memory_test.py`.
 
+For each preview, VTK can use up to four threads to prepare surfaces and Mesa can use up to six to draw the frame. The worker caps each pool by the smaller of the logical CPU count visible at startup and the current Go `GOMAXPROCS` value. OpenBLAS uses one thread for the small projection calculations. On dense meshes the renderer increases the number of spatial buckets used to find identical vertices. It keeps exact point matching and the original face order.
+
 During startup the model worker renders its embedded fixture to compile Mesa shaders for technical, realistic and anodized previews. The v3 model render worker also checks and warms the textured metal shader. It keeps a bounded snapshot in memory after sandbox checks pass. Each render receives a private copy under its own job directory. The worker discards that copy after rendering. An unavailable or incompatible cache layout falls back to cold rendering.
 
 To check the cache in the Linux model image, build the test binary with

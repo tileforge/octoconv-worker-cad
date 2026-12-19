@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,12 +94,28 @@ func (c CADConverter) cadReadOnly(readOnly []string) ([]string, error) {
 	return ro, nil
 }
 
+// VTK prepares the surface before Mesa draws it. Bound each pool separately
+// and avoid starting a BLAS pool for the small NumPy projections.
+func cadRenderThreads(cpus int) []string {
+	return []string{
+		"LP_NUM_THREADS=" + strconv.Itoa(min(cpus, 6)),
+		"VTK_SMP_BACKEND_IN_USE=STDThread",
+		"VTK_SMP_MAX_THREADS=" + strconv.Itoa(min(cpus, 4)),
+		"OPENBLAS_NUM_THREADS=1",
+	}
+}
+
 func (c CADConverter) cadStage(jobDir string, readOnly, engines []string) (engineExec, error) {
 	ro, err := c.cadReadOnly(readOnly)
 	if err != nil {
 		return engineExec{}, err
 	}
-	env := append(engineEnv(jobDir), "LP_NUM_THREADS=2")
+	env := engineEnv(jobDir)
+	if len(engines) == 1 && engines[0] == "cad-render" {
+		env = append(env, cadRenderThreads(min(runtime.NumCPU(), runtime.GOMAXPROCS(0)))...)
+	} else {
+		env = append(env, "LP_NUM_THREADS=2")
+	}
 	return c.Sandbox.forJob(jobDir, ro, engines).withEnv(env), nil
 }
 

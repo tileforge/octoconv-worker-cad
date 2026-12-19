@@ -2,6 +2,7 @@
 import itertools
 import json
 import math
+import runpy
 import struct
 import subprocess
 import sys
@@ -145,7 +146,34 @@ def test_tilted_strip(src, dst):
         assert (coverage > 1.75) == (width < 1), (angle, width, coverage)
 
 
+def test_dense_surface():
+    from vtkmodules.vtkFiltersCore import vtkCleanPolyData
+
+    helper = runpy.run_path(str(Path(__file__).with_name("cad-render")))
+    # Shared vertices, nearby distinct points and per-face colours. The
+    # faster point lookup must keep the original cell and point ordering.
+    x, y = np.meshgrid(np.arange(160), np.arange(160))
+    grid = np.stack((x, y, x % 3), axis=-1).astype(np.float32)
+    a, b = grid[:-1, :-1], grid[1:, 1:]
+    tris = np.stack((a, grid[:-1, 1:], b, a, b, grid[1:, :-1]), axis=2).reshape(-1, 3, 3)
+    tris[0, 1, 0] = np.nextafter(np.float32(1), np.float32(2))
+    styles = np.zeros((len(tris), 4), dtype=np.uint8)
+    styles[:, 0] = np.arange(len(tris)) % 256
+    styles[:, 3] = 1
+    poly = helper["triangle_polydata"](tris, styles, ("steel", "source", "bare"))
+    reference = vtkCleanPolyData()
+    reference.SetInputData(poly)
+    reference.Update()
+    actual = helper["clean_surface"](poly)
+    for array in (lambda p: p.GetPoints().GetData(),
+                  lambda p: p.GetPolys().GetConnectivityArray(),
+                  lambda p: p.GetCellData().GetScalars()):
+        assert np.array_equal(vtk_to_numpy(array(actual.GetOutput())),
+                              vtk_to_numpy(array(reference.GetOutput())))
+
+
 def main():
+    test_dense_surface()
     with tempfile.TemporaryDirectory() as tmp:
         src, dst = Path(tmp) / "bushing.stl", Path(tmp) / "preview.png"
         test_projection(src, dst)

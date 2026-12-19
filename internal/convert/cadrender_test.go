@@ -4,8 +4,52 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 )
+
+func TestCADRenderThreadBudget(t *testing.T) {
+	for _, tc := range []struct {
+		cpus      int
+		mesa, vtk string
+	}{
+		{1, "1", "1"},
+		{2, "2", "2"},
+		{5, "5", "4"},
+		{64, "6", "4"},
+	} {
+		env := cadRenderThreads(tc.cpus)
+		for _, want := range []string{"LP_NUM_THREADS=" + tc.mesa, "VTK_SMP_MAX_THREADS=" + tc.vtk,
+			"VTK_SMP_BACKEND_IN_USE=STDThread", "OPENBLAS_NUM_THREADS=1"} {
+			if !slices.Contains(env, want) {
+				t.Errorf("%d CPUs: missing %q in %v", tc.cpus, want, env)
+			}
+		}
+	}
+}
+
+func TestCADRenderThreadSettingsStayLocal(t *testing.T) {
+	t.Setenv("OPENBLAS_NUM_THREADS", "32")
+	t.Setenv("LP_NUM_THREADS", "32")
+	c := CADConverter{}
+	render, err := c.cadStage(t.TempDir(), cadRenderReadOnly, cadRenderEngines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mesh, err := c.cadStage(t.TempDir(), cadMeshReadOnly, cadMeshEngines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range cadRenderThreads(min(runtime.NumCPU(), runtime.GOMAXPROCS(0))) {
+		if !slices.Contains(render.env, setting) {
+			t.Errorf("renderer missing %q", setting)
+		}
+	}
+	if !slices.Contains(mesh.env, "LP_NUM_THREADS=2") || slices.Contains(mesh.env, "OPENBLAS_NUM_THREADS=1") {
+		t.Error("render settings changed the mesh stage")
+	}
+}
 
 func TestRenderStageRequiresProjectionForDimensions(t *testing.T) {
 	dir := t.TempDir()
