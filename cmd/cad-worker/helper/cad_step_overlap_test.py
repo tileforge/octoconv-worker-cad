@@ -28,14 +28,19 @@ def assembly(count):
 
 def check_jobs():
     shape = assembly(19)
-    with patch.object(os, "sched_getaffinity", return_value=set(range(6))):
-        assert mesh.overlap_batch(shape, 4) is None
+    with patch.object(os, "sched_getaffinity", return_value=set(range(4))):
+        assert mesh.overlap_plan(shape, 4) is None
+    for cpus, expected in ((5, (3, 2)), (6, (4, 2)), (7, (4, 3)), (16, (4, 3))):
+        with patch.object(os, "sched_getaffinity", return_value=set(range(cpus))):
+            batch, readers, threads = mesh.overlap_plan(shape, 4)
+            assert len(batch) == 19
+            assert (readers, threads) == expected
+            assert readers + threads <= cpus
     with patch.object(os, "sched_getaffinity", return_value=set(range(7))):
-        assert mesh.overlap_batch(assembly(15), 4) is None
-        assert mesh.overlap_batch(shape, 1) is None
-        assert len(mesh.overlap_batch(shape, 4)) == 19
+        assert mesh.overlap_plan(assembly(15), 4) is None
+        assert mesh.overlap_plan(shape, 1) is None
         with patch.object(mesh, "ASSEMBLY_BATCH", 18):
-            assert mesh.overlap_batch(shape, 4) is None
+            assert mesh.overlap_plan(shape, 4) is None
 
     BRep_Builder().Add(shape, BRepBuilderAPI_MakeVertex(gp_Pnt(999, 0, 0)).Vertex())
     assert mesh.has_loose_geometry(shape)
@@ -47,8 +52,13 @@ def check_jobs():
         assert rows == expected and bounds == mesh.document_box(shape)
         assert bounds[1][0] >= 999
     with patch.object(os, "fork", side_effect=OSError):
-        with mesh.measuring_solids(solids, 4, background=True) as finish:
-            assert finish() == (expected, None)
+        # When no child starts, the parent consumes the same priority queue.
+        # Equal weights must retain their relative order.
+        with patch.object(mesh, "shape_count", side_effect=[1, 3, 3, 2]), \
+             patch.object(mesh, "measure_solid", wraps=mesh.measure_solid) as calls:
+            with mesh.measuring_solids(solids[:4], 4, background=True) as finish:
+                assert finish() == (expected[:4], None)
+            assert [c.args[0] for c in calls.call_args_list] == [solids[i] for i in (1, 2, 3, 0)]
 
     parent = os.getpid()
 
@@ -85,9 +95,14 @@ def check_run():
 
         serial = render(1)
         assert serial[0] == 0 and serial[1]["triangles"] == 1032
-        with patch.object(mesh, "measure_solid", wraps=mesh.measure_solid) as measured:
-            assert render(7) == serial
-            assert measured.call_count == 0  # All 86 occurrences were measured in children.
+        for cpus, readers, threads in ((5, 3, 2), (6, 4, 2), (7, 4, 3)):
+            with patch.object(mesh, "measure_solid", wraps=mesh.measure_solid) as measured, \
+                 patch.object(mesh, "measuring_solids", wraps=mesh.measuring_solids) as jobs, \
+                 patch.object(mesh, "mesh_shape", wraps=mesh.mesh_shape) as build:
+                assert render(cpus) == serial
+                assert measured.call_count == 0  # All 86 occurrences were measured in children.
+                assert jobs.call_args.args[1] == readers and jobs.call_args.kwargs["background"]
+                assert build.call_args.args[-1] == threads
         # Any status from the first pass discards the speculative result.
         # Force a real second pass and verify that it gets fresh measurements.
         from OCP.IMeshData import IMeshData_Status

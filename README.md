@@ -18,7 +18,15 @@ An [optional model image](docs/step-fallback.md) can retry incomplete STEP previ
 
 On Linux the STEP preview helper can triangulate models with at least 512 faces on up to four native Open CASCADE threads. For 16 through 1,024 solids, up to four processes measure the bodies. They pull work from a bounded queue and return results in source order. Free faces, wires or points require a separate calculation of overall bounds.
 
-When both thresholds are met, the native OCCT pool is enabled and CPU affinity includes at least seven logical CPUs, the first attempt overlaps those stages. Four children measure the imported geometry while three threads in the parent build the display mesh. Only a complete, unflagged mesh within the triangle limit can use these measurements. The parent reaps all children before any retry. Explicit STL exports keep the serial path.
+When both thresholds are met and the native OCCT thread pool is enabled, the first STEP preview attempt splits the CPUs available through Linux process affinity between measurements and triangulation.
+
+| Available logical CPUs | Measurement processes | Mesh threads in the parent |
+| --- | ---: | ---: |
+| 5 | 3 | 2 |
+| 6 | 4 | 2 |
+| 7 or more | 4 | 3 |
+
+With fewer than five CPUs the two stages run one after another. During overlap, a separate bounds task for loose geometry goes first if required. Solids with more faces follow before simpler solids. The worker reads results and sums measurements in the original body order. OpenBLAS uses one thread when writing the STEP preview mesh. Only a complete, unflagged mesh within the triangle limit can use the concurrent measurements. The parent reaps all children before any retry. Explicit STL exports keep the serial path.
 
 STL topology and measurements use the original coordinates, including double precision for ASCII input. Only the VTK buffer uses little-endian 32-bit floats. The helper applies the worker's byte and triangle limits before writing that buffer. It checks edge incidence and winding, then computes signed volumes per connected shell. The legacy `cad-mesh stats` command remains available for diagnostics. A failed STL job stops at the Rust helper.
 
