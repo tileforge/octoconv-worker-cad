@@ -333,7 +333,11 @@ def applied_factor(fmt, unit, raw):
 # The record status distinguishes missing data (zero-filled memory) from
 # an open shell or an invalid solid, both supported by the sidecar schema.
 SOLID_VALID, SOLID_OPEN, SOLID_INVALID = 1, 2, 3
+BOUNDS_ONLY = 4
+ASSEMBLY_MIN = 16
 ASSEMBLY_BATCH = 1024
+MEASURE_WORKERS = 4
+OVERLAP_MESH_THREADS = 3
 
 
 def solid_occurrences(shape):
@@ -368,53 +372,107 @@ def measure_solid(solid):
     return SOLID_VALID, lo, hi, props.Mass(), sprops.Mass()
 
 
-def parallel_measurements(solids, workers):
-    """Share the imported shape copy-on-write and return ordered numeric results."""
+@contextmanager
+def measuring_solids(solids, workers, *, background=False, bounds_shape=None):
+    """Start bounded readers of the imported B-rep before OCCT creates threads."""
+    import signal
     import struct
 
     record = struct.Struct("<B8d")
+    # Up to 1,025 two-byte indices fit in one Linux pipe write.
+    # Workers pull another index when ready so expensive solids do not all
+    # block a single statically allocated lane. Results stay in source order.
+    if not 1 <= len(solids) <= ASSEMBLY_BATCH:
+        raise ValueError("invalid assembly batch")
     children = []
-    # Each lane owns disjoint slots. The parent also measures a lane.
-    with mmap.mmap(-1, record.size * len(solids), flags=mmap.MAP_SHARED) as buffer:
-        def process(lane):
-            for i in range(lane, len(solids), workers):
-                state, lo, hi, volume, area = measure_solid(solids[i])
+    # A separate bounds task includes free faces, wires and vertices.
+    count = len(solids) + int(bounds_shape is not None)
+    with mmap.mmap(-1, record.size * count, flags=mmap.MAP_SHARED) as buffer:
+        read_fd, write_fd = os.pipe()
+
+        def process():
+            while raw := os.read(read_fd, 2):
+                i, = struct.unpack("<H", raw)
+                if i == len(solids):
+                    lo, hi = document_box(bounds_shape)
+                    state, volume, area = BOUNDS_ONLY, 0.0, 0.0
+                else:
+                    state, lo, hi, volume, area = measure_solid(solids[i])
                 record.pack_into(buffer, i * record.size, state, *lo, *hi, volume, area)
 
+        def finish():
+            if len(children) < workers:
+                process()
+            while children:
+                _, status = os.waitpid(children[-1], 0)
+                children.pop()
+                if status:
+                    raise ValueError("assembly measurement process failed")
+            results = []
+            for i in range(len(solids)):
+                state, *values = record.unpack_from(buffer, i * record.size)
+                if state not in (SOLID_VALID, SOLID_OPEN, SOLID_INVALID):
+                    raise ValueError("missing assembly measurement")
+                results.append((state, values[:3], values[3:6], values[6], values[7]))
+            if bounds_shape is None:
+                return results, None
+            state, *values = record.unpack_from(buffer, len(solids) * record.size)
+            if state != BOUNDS_ONLY:
+                raise ValueError("missing assembly bounds")
+            return results, (values[:3], values[3:6])
+
         try:
-            for lane in range(1, workers):
+            with os.fdopen(write_fd, "wb") as queue:
+                if bounds_shape is not None:
+                    queue.write(struct.pack("<H", len(solids)))
+                queue.write(struct.pack("<%dH" % len(solids), *range(len(solids))))
+            for _ in range(workers if background else workers - 1):
                 try:
                     pid = os.fork()
                 except OSError:
-                    # A restricted process quota must not lose occurrences.
-                    process(lane)
-                    continue
+                    break  # The parent drains any remaining work.
                 if not pid:
                     try:
-                        process(lane)
+                        process()
                         os._exit(0)
                     except BaseException:
                         os._exit(1)
                 children.append(pid)
-            process(0)
+            yield finish
         finally:
-            statuses = [os.waitpid(pid, 0)[1] for pid in children]
-        if any(statuses):
-            raise ValueError("assembly measurement process failed")
-        for i in range(len(solids)):
-            state, *values = record.unpack_from(buffer, i * record.size)
-            if state not in (SOLID_VALID, SOLID_OPEN, SOLID_INVALID):
-                raise ValueError("missing assembly measurement")
-            yield state, values[:3], values[3:6], values[6], values[7]
+            os.close(read_fd)
+            # A failed or over-budget mesh does not need its measurements.
+            # Reap the children before any whole-shape or fallback retry.
+            for pid in children:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                os.waitpid(pid, 0)
 
 
-def assembly_workers():
+def parallel_measurements(solids, workers):
+    with measuring_solids(solids, workers) as finish:
+        return finish()[0]
+
+
+def assembly_workers(limit=MEASURE_WORKERS):
     if sys.platform != "linux":
         return 1
     try:
-        return min(4, len(os.sched_getaffinity(0)))
+        return min(limit, len(os.sched_getaffinity(0)))
     except OSError:
         return 1
+
+
+def overlap_batch(shape, mesh_threads):
+    from itertools import islice
+
+    required = MEASURE_WORKERS + OVERLAP_MESH_THREADS
+    if mesh_threads < OVERLAP_MESH_THREADS or assembly_workers(required) < required:
+        return None
+    batch = list(islice(solid_occurrences(shape), ASSEMBLY_BATCH + 1))
+    return batch if ASSEMBLY_MIN <= len(batch) <= ASSEMBLY_BATCH else None
 
 
 def solid_measurements(shape, parallel):
@@ -423,7 +481,7 @@ def solid_measurements(shape, parallel):
         from itertools import chain, islice
 
         batch = list(islice(solids, ASSEMBLY_BATCH + 1))
-        if 16 <= len(batch) <= ASSEMBLY_BATCH:
+        if ASSEMBLY_MIN <= len(batch) <= ASSEMBLY_BATCH:
             workers = assembly_workers()
             if workers > 1:
                 yield from parallel_measurements(batch, workers)
@@ -434,11 +492,15 @@ def solid_measurements(shape, parallel):
 
 
 def solid_summary(shape, per_body=None, parallel=False):
+    return summarize_measurements(solid_measurements(shape, parallel), per_body)
+
+
+def summarize_measurements(measured, per_body=None):
     solids = closed = open_solids = 0
     volume = area = 0.0
     negative = False
     boxes = []
-    for state, lo, hi, mass, surface in solid_measurements(shape, parallel):
+    for state, lo, hi, mass, surface in measured:
         solids += 1
         boxes.append({"bbox": {"min": lo, "max": hi}})
         if state == SOLID_OPEN:
@@ -660,14 +722,18 @@ def without_hidden_planes(reader, shape, faces, meshed):
     return result
 
 
-def step_reference_box(shape, boxes):
-    """Combine exact solid bounds only when they cover every primitive."""
+def has_loose_geometry(shape):
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SOLID, TopAbs_VERTEX
     from OCP.TopExp import TopExp_Explorer
 
     # A free face, wire or vertex may extend beyond the solid boxes.
-    if not boxes or any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
-                        for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX)):
+    return any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
+               for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX))
+
+
+def step_reference_box(shape, boxes):
+    """Combine exact solid bounds only when they cover every primitive."""
+    if not boxes or has_loose_geometry(shape):
         return document_box(shape)
     lo = [min(body["bbox"]["min"][axis] for body in boxes) for axis in range(3)]
     hi = [max(body["bbox"]["max"][axis] for body in boxes) for axis in range(3)]
@@ -676,10 +742,16 @@ def step_reference_box(shape, boxes):
     return lo, hi
 
 
-def measure_draft(fmt, src, shape, triangles, per_body=None, parallel=False):
-    solids, closed, volume, area, reason, boxes = solid_summary(shape, per_body, parallel)
+def measure_draft(fmt, src, shape, triangles, per_body=None, parallel=False, prepared=None):
+    if prepared is None:
+        measured, bounds = solid_measurements(shape, parallel), None
+    else:
+        measured, bounds = prepared
+    solids, closed, volume, area, reason, boxes = summarize_measurements(measured, per_body)
     reuse_bounds = per_body is not None or (parallel and fmt == "step" and solids > 1)
-    lo, hi = step_reference_box(shape, boxes) if reuse_bounds else document_box(shape)
+    if bounds is None:
+        bounds = step_reference_box(shape, boxes) if reuse_bounds else document_box(shape)
+    lo, hi = bounds
     unit, raw = iges_declared(src) if fmt == "iges" else step_declared(src)
     if unit == "" and raw != "":
         sys.stderr.write("cad-mesh: unit text not in vocabulary: %s\n" % raw)
@@ -1133,12 +1205,32 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
 
         workers = step_mesh_workers(shape) if fmt == "step" and mesh_fd is not None else 1
 
-        def attempt(level):
+        def attempt(level, threads=workers):
             linear, angular = QUALITY[level]
-            mesher = mesh_shape(shape, linear * diag, angular, workers)
+            mesher = mesh_shape(shape, linear * diag, angular, threads)
             return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
 
-        done, flags, (faces, meshed, expected) = attempt(quality)
+        def write_preview(count):
+            return write_faces(shape, mesh_fd, count, doc, body_indices, reuse=fmt == "step")
+
+        batch = overlap_batch(shape, workers) if fmt == "step" and mesh_fd is not None and measure else None
+        prepared = written = None
+        if batch is None:
+            done, flags, (faces, meshed, expected) = attempt(quality)
+        else:
+            # Fork before native threads or NumPy. The children measure the
+            # imported B-rep, while only the parent creates the display mesh.
+            whole = shape if has_loose_geometry(shape) else None
+            with measuring_solids(batch, MEASURE_WORKERS, background=True, bounds_shape=whole) as finish:
+                done, flags, (faces, meshed, expected) = attempt(quality, OVERLAP_MESH_THREADS)
+                if done and not flags and 0 < meshed == faces and 0 < expected <= max_triangles:
+                    written = write_preview(expected)
+                    try:
+                        prepared = finish()
+                    except Exception as exc:
+                        sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
+                        verdict(fd, "unreadable", "measure_failed", load_fails=fails)
+                        return EXIT_UNREADABLE
         if (fmt == "iges" and mesh_fd is not None and not body_indices and not fails
                 and transferred == reader.NbRootsForTransfer() and done and 0 < meshed < faces
                 and expected <= max_triangles
@@ -1222,16 +1314,16 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             if expected == 0:
                 verdict(fd, "empty", "no_triangles", load_fails=fails)
                 return EXIT_EMPTY
-            # Measure while the helper is single-threaded, before write_faces
-            # imports NumPy. Keep the draft private until the mesh is complete.
+            # Only an unflagged first pass may reuse measurements. Otherwise
+            # measure after meshing and before write_preview imports NumPy.
             if fmt == "step" and measure:
                 try:
-                    draft = measure_draft(fmt, src, shape, expected, parallel=True)
+                    draft = measure_draft(fmt, src, shape, expected, parallel=True, prepared=prepared)
                 except Exception as exc:
                     sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
                     verdict(fd, "unreadable", "measure_failed", load_fails=fails)
                     return EXIT_UNREADABLE
-            triangles = write_faces(shape, mesh_fd, expected, doc, body_indices, reuse=fmt == "step")
+            triangles = written if written is not None else write_preview(expected)
             if triangles != expected:
                 verdict(fd, "incomplete", "mesh_count_mismatch", load_fails=fails)
                 return EXIT_UNREADABLE

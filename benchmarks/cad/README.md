@@ -16,6 +16,23 @@ The files total 452,759,388 bytes. The sample intentionally includes regression 
 
 Large STEP means at least 5,000,000 bytes. The large assembly subset also requires at least ten occurrences of the STEP token `NEXT_ASSEMBLY_USAGE_OCCURRENCE` (column `nauo`). This is a proxy for assembly structure. A flattened board can have many solids without any such references. The `solids` column comes from the actual measurements.
 
+## First STEP preview
+
+The [36 sequential attempts](step-first-preview.tsv) compare `58bbe38` with the same helper running measurement and meshing together. Each version used the same preflighted Linux arm64 image, a seven-CPU quota, 8 GiB of memory, software rendering and two Mesa threads. The STEP fallback was enabled. Each job received its own input copy and output directory. Requests omitted the cache scope, so every render imported the entire STEP file. The times cover guard, mesh, measurements, render and image checks. They exclude process preflight and network transfer.
+
+Use the six pinned files in the order below, reversing the file order on the second run. Run one job at a time, three times per version, with realistic shading, 1280 px, dimensions enabled, a millimetre unit fallback, and default quality and view. Compare the median wall time for each file and check the input, image and measurements digests.
+
+| STEP | Solids | Baseline (s) | Overlap (s) | Time saved |
+| --- | ---: | ---: | ---: | ---: |
+| 108 | 138 | 12.951 | 9.915 | 23.4% |
+| 111 | 82 | 10.144 | 9.496 | 6.4% |
+| 103 | 51 | 6.115 | 4.965 | 18.8% |
+| 104 | 219 | 4.977 | 4.699 | 5.6% |
+| 115 | 53 | 4.861 | 3.965 | 18.4% |
+| 114 | 140 | 2.494 | 2.371 | 4.9% |
+
+All six runs per file produced the same PNG and measurements digests. The sum of the six medians fell from 41.54 to 35.41 seconds (14.8%). The largest sample of cgroup v2 `anon + shmem`, collected every 40 ms across all three runs per version, was 515.2 MiB for the baseline and 499.8 MiB for the overlapping implementation. This excludes file cache and kernel memory. A separate profile of 111.step spent 6.26 seconds translating the STEP entities into OCCT shapes before either parallel task could start.
+
 ## STEP assembly timing and IGES coverage
 
 The [paired results](assembly-300.tsv) cover all 300 pinned inputs at 1280 px with dimensions, default view and default quality. The test combined `cee885d` with #38 (`2072c2d`), #39 (`c6fc07e`), #40 (`85cc7b2`), #41 (`1562823`), #43 (`5dbac59`), #44 (`11f41af`) and #45 (`6da7728`). The optional STEP fallback was enabled. Three warm workers per mode shared a Linux ARM64 container limited to seven CPUs and 8 GiB. The final wire check reran both modes for 257, 264 and 292 after the planar bounds correction. The table uses those six replacement attempts.
