@@ -793,6 +793,69 @@ def retry_bounds_match(lo, hi, box):
             and (np.abs(hi - box["max"]) <= tolerance).all())
 
 
+def retry_small_iges_faces(shape, diag, missing, remaining):
+    """Restore only small, bounded, valid faces in an independent surface set."""
+    import math
+    import numpy as np
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.BRepGProp import BRepGProp
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
+    from OCP.GProp import GProp_GProps
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID
+    from OCP.TopExp import TopExp_Explorer
+
+    # A shared shell edge must not be retessellated from just one side.
+    if (not 0 < missing <= 16 or TopExp_Explorer(shape, TopAbs_SOLID).More()
+            or TopExp_Explorer(shape, TopAbs_SHELL).More()):
+        return False
+    repairs = []
+    faces = TopExp_Explorer(shape, TopAbs_FACE)
+    while faces.More():
+        face = faces.Current()
+        faces.Next()
+        if face_survey(face)[1]:
+            continue
+        box = finite_box(face)
+        if box.IsVoid() or not BRepCheck_Analyzer(face).IsValid():
+            return False
+        span = box_diag(box)
+        if not 0 < span <= 0.01 * diag:
+            return False
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        if not math.isfinite(props.Mass()) or props.Mass() <= 0:
+            return False
+        repairs.append((face, span, props.Mass()))
+    if len(repairs) != missing:
+        return False
+
+    scratch = os.memfd_create("cad-iges-surface")
+    try:
+        for face, span, area in repairs:
+            BRepTools.Clean_s(face)
+            retry = BRepMesh_IncrementalMesh(face, span * 0.0001, False, QUALITY["fine"][1], False)
+            if not retry.IsDone() or retry.GetStatusFlags() & mesh_failure_mask():
+                return False
+            _, meshed, count = face_survey(face)
+            if meshed != 1 or not 0 < count <= min(remaining, STL_WRITE_CHUNK):
+                return False
+            remaining -= count
+            if write_faces(face, scratch, count) != count:
+                return False
+            points = np.frombuffer(os.pread(scratch, count * 36, 0), dtype="<f4").reshape(-1, 3).astype(float)
+            if len(points) != count * 3 or not np.isfinite(points).all():
+                return False
+            _, measured = stats_mass(points - points[0])
+            bounds = np.array([points.min(axis=0), points.max(axis=0)])
+            if not (abs(measured - area) <= 0.01 * area
+                    and np.max(np.abs(bounds - document_box(face))) <= min(0.1, 0.01 * span)):
+                return False
+    finally:
+        os.close(scratch)
+    return True
+
+
 def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False):
     from OCP.BRepMesh import BRepMesh_IncrementalMesh
     from OCP.IFSelect import IFSelect_RetDone
@@ -868,6 +931,17 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             BRepTools.Clean_s(shape)
             done, flags, (faces, meshed, expected) = attempt(finer)
 
+        if (fmt == "iges" and quality == "standard" and mesh_fd is not None and not body_indices
+                and done and not fails and transferred == reader.NbRootsForTransfer()
+                and 0 < meshed < faces and expected < max_triangles
+                and flags & mesh_failure_mask() == IMeshData_Status.IMeshData_Failure.value):
+            try:
+                if retry_small_iges_faces(shape, diag, faces - meshed, max_triangles - expected):
+                    count, complete, total = face_survey(shape)
+                    if count == complete == faces and total > expected:
+                        flags, meshed, expected = 0, complete, total
+            except Exception as exc:
+                sys.stderr.write("cad-mesh: IGES surface retry failed: %s\n" % exc)
         if meshed == 0:
             verdict(fd, "empty", "no_triangles", load_fails=fails)
             return EXIT_EMPTY
