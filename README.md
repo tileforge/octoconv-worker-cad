@@ -44,7 +44,9 @@ This compares cold and warm PNGs in fresh job directories. The one-shot corpus r
 
 Version 3 of `octoconv.render.cad` accepts a default surface for a STEP, IGES or STL model. The default technical preview uses simple shading for quick inspection. Choose `{"render_mode":"realistic"}` for studio reflections, material texture and soft shadows. The shadow filter uses the key light’s depth map to deepen nearby contacts and keep distant shadow edges soft. A subtle lower reflection helps reveal downward-facing metal surfaces.
 
-In technical mode the default bare steel surface has a warm neutral tint. Isometric views of this surface add soft shading inside holes and recesses. Other materials, finishes and STEP source colors keep their own shading. Charcoal dimension labels and pale blue guides mark the overall spans where space permits.
+Technical previews use 4× multisample antialiasing and omit screen-space ambient occlusion to keep flat faces smooth. The default bare steel retains its warm neutral tint. Other materials, finishes and STEP source colors keep their own shading. Charcoal dimension labels and pale blue guides mark the overall spans where space permits.
+
+For annotated technical previews the worker measures the heading and reserves space for the dimension lines before drawing. VTK fits the chosen view into that area so the worker can place the result at native pixel resolution. The worker validates the full PNG and measures model coverage within the fitted viewport. Realistic previews retain their existing lighting, antialiasing and framing.
 
 Overall dimensions take priority on the PNG. The worker omits secondary labels that would overlap the part, cross other annotations or repeat a visible span along the same axis. The available image size determines how many secondary labels fit. Body measurements in the JSON document remain complete.
 

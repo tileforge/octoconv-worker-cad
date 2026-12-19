@@ -11,6 +11,78 @@ import (
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 )
 
+func cadDimensionImage(src image.Image, mesh stlBounds, doc measurements.Document, opts CADOpts, factor float64, projection cadProjection) (image.Image, error) {
+	layout, err := newCADDimensionLayout(doc, opts)
+	if err != nil {
+		return nil, err
+	}
+	return layout.annotate(src, mesh, doc, opts, factor, projection)
+}
+
+func TestDimensionCoverageUsesOnlyFittedTechnicalViews(t *testing.T) {
+	const size = 1280
+	mesh := stlBounds{Max: [3]float64{1, 0.5, 0.25}}
+	layout := &cadDimensionLayout{size: size, titleBottom: 90, textSize: 32, technical: true}
+	n := int(math.Floor(layout.fit()[0] / 0.88))
+	scale := float64(n) * 0.88 / size
+	cam := cadCamera{view: CADViewIso, projection: cadProjection{{scale, 0, 0, 0.5}, {0, scale, 0, 0.5}}}
+	if got := layout.viewport(cam, mesh, size); got != n {
+		t.Fatalf("expected %d, got %d", n, got)
+	}
+	for _, fraction := range []float64{0.1, 1.1} {
+		other := cam
+		other.projection[0][0] *= fraction
+		other.projection[1][1] *= fraction
+		if got := layout.viewport(other, mesh, size); got != size {
+			t.Fatalf("unmatched projection changed coverage to %d", got)
+		}
+	}
+	layout.technical = false
+	if layout.viewport(cam, mesh, size) != size || (*cadDimensionLayout)(nil).viewport(cam, mesh, size) != size {
+		t.Fatal("modified a realistic or unannotated frame")
+	}
+}
+
+func TestTechnicalFramePreservesPixels(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{256, 513, 1280, 2048} {
+		mesh := stlBounds{Max: [3]float64{100, 474, 145}}
+		doc := measurements.Document{BBox: measurements.BBox{Min: mesh.Min[:], Max: mesh.Max[:]},
+			Unit: measurements.UnitMM, UnitSource: measurements.SourceClientAssumed}
+		o := CADOpts{Size: &size, View: CADViewAuto, Background: CADBackgroundTr}.Resolved()
+		layout, err := newCADDimensionLayout(doc, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fit := layout.fit()
+		if !layout.technical || !(fit[0] < fit[1] && fit[2] > 0) || size == 256 && len(layout.rows) != 2 {
+			t.Fatalf("size %d: fit %v, title rows %d", size, fit, len(layout.rows))
+		}
+		// A face-on view with its width exactly at the camera limit. A tiny
+		// floating-point excess must not shrink the frame by a whole pixel.
+		o.View = "left"
+		p := cadProjection{{0, math.Nextafter(fit[1]/float64(size)/474, math.Inf(1)), 0, 0.5},
+			{0, 0, -fit[1] / float64(size) / 474, 0.5}}
+		points, ok := p.project(mesh, mesh)
+		frame := layout.frame(points, o.View)
+		if !ok || frame.Size() != image.Pt(size, size) {
+			t.Fatalf("size %d: resampled frame %v", size, frame)
+		}
+		src := image.NewRGBA(image.Rect(0, 0, size, size))
+		x := size / 2
+		marker := color.RGBA{R: 123, A: 127}
+		src.SetRGBA(x, x, marker)
+		dst, err := layout.annotate(src, mesh, doc, o, 1, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := frame.Min.Add(image.Pt(x, x))
+		if dst.At(at.X, at.Y) != marker || dst.At(at.X+1, at.Y) != (color.RGBA{}) {
+			t.Fatalf("size %d: shifted or blurred marker at %v", size, at)
+		}
+	}
+}
+
 func TestDimensionImageRejectsUnusableProjections(t *testing.T) {
 	t.Parallel()
 	const size = 256

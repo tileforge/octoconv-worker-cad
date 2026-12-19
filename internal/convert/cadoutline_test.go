@@ -23,7 +23,8 @@ func TestCADMatchesOutline(t *testing.T) {
 		if err := binary.Write(&data, binary.LittleEndian, lines); err != nil {
 			t.Fatal(err)
 		}
-		return cadMatchesOutline(img, bg, bytes.NewReader(data.Bytes()), len(lines), box, p)
+		facts, _ := judgeSurfaceFrame(t, img, bg)
+		return facts.matchesOutline(img, bg, size, bytes.NewReader(data.Bytes()), len(lines), box, p)
 	}
 	newFrame := func(bg string) *image.NRGBA {
 		img := image.NewNRGBA(image.Rect(0, 0, size, size))

@@ -688,6 +688,14 @@ def render(fd, args):
         verdict(fd, args, "empty", "zero_projected_extent", triangles)
         return EXIT_EXTENT
     scale = long_half / (1.0 - 2.0 * MARGIN)
+    if args.dimension_fit:
+        # Fit the resolved camera into the space left by Go's annotations.
+        # Keep the full-size framebuffer for validation and pixel-aligned placement.
+        iso_width, axial_width, height = args.dimension_fit
+        width = iso_width if args.view == "iso" else axial_width
+        target = min(args.size, width * scale / half_w if half_w else math.inf,
+                     height * scale / half_h if half_h else math.inf)
+        scale *= args.size / max(1, math.floor(target))
 
     transparent = args.background == "transparent"
     renderer = vtkRenderer()
@@ -704,14 +712,6 @@ def render(fd, args):
     for part, surface in parts:
         add_surface(renderer, part, surface, args.render_mode, profile, spans, center, diag, camera)
     if not profile and args.render_mode == "technical":
-        # Occlusion is a scene-wide pass. Keep axial views crisp and leave
-        # explicit colors, finishes and mixed-material assemblies untouched.
-        if args.view == "iso" and all(surface == TECHNICAL_METAL for _, surface in parts):
-            renderer.UseSSAOOn()
-            renderer.SetSSAORadius(0.082 * diag)
-            renderer.SetSSAOBias(0.003 * diag)
-            renderer.SetSSAOKernelSize(16)
-            renderer.SSAOBlurOn()
         light = vtkLight()
         light.SetLightTypeToCameraLight()
         light.SetPosition(-0.42, 0.76, 1.0)
@@ -720,11 +720,11 @@ def render(fd, args):
     elif not profile:
         roughness = min(FINISHES[surface[2]][1] for _, surface in parts)
         studio_lighting(renderer, center, diag, roughness)
-    # For small axial views, coverage samples preserve the connecting
-    # edge of a folded sheet even when its projected thickness is <1 px.
-    # In oblique line drawings, coverage sampling also preserves the
-    # transparent stroke edges without relying on background contrast.
-    sample_edges = (args.size <= 512 and args.view != "iso") or (bool(args.segments) and args.view == "iso")
+    # Sample technical silhouettes directly. Keep the existing coverage
+    # sampling for small axial views and oblique wire drawings in PBR.
+    sample_edges = (args.render_mode == "technical" or
+                    (args.size <= 512 and args.view != "iso") or
+                    (bool(args.segments) and args.view == "iso"))
     renderer.SetUseFXAA(not sample_edges)
 
     win = vtkOSOpenGLRenderWindow()
@@ -789,6 +789,7 @@ def main():
     ap.add_argument("--color", choices=("natural", "source", *COLORS))
     ap.add_argument("--finish", choices=sorted(FINISHES))
     ap.add_argument("--compression", type=int, default=9, choices=range(10))
+    ap.add_argument("--dimension-fit", nargs=3, type=float)
     ap.add_argument("--mesh-fd", type=int)
     ap.add_argument("--segments", type=int, default=0)
     ap.add_argument("--body-surfaces", type=json.loads, default=[])
@@ -812,6 +813,9 @@ def main():
     if not MIN_SIZE <= args.size <= MAX_SIZE:
         sys.stderr.write("cad-render: size out of range\n")
         return EXIT_USAGE
+    if args.dimension_fit and (args.render_mode != "technical" or
+                               not all(1 <= span <= args.size for span in args.dimension_fit)):
+        ap.error("invalid technical dimension frame")
     fd = os.dup(1)
     os.dup2(2, 1)
     try:

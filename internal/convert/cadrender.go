@@ -17,6 +17,7 @@ import (
 const cadMeasureDraftName = "measure.json"
 
 type cadRenderSource struct {
+	layout         *cadDimensionLayout
 	segments       int
 	preflightCache string // Set only for the embedded startup fixture.
 	mesh           *os.File
@@ -185,18 +186,25 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 			renderDeadline = renderDeadline.Add(time.Since(draftStart))
 		}
 	}
+	if *o.Dimensions {
+		source.layout, err = newCADDimensionLayout(doc, o)
+		if err != nil {
+			return err
+		}
+	}
 	camera, err := c.renderStage(ctx, jobDir, source, outPath, o)
 	if err != nil {
 		return err
 	}
 
 	st.enter(cadStageJudge)
-	model, facts, err := readCADPreview(outPath, o)
+	viewport := source.layout.viewport(camera, meshBounds, *o.Size)
+	model, facts, err := readCADPreview(outPath, o, viewport)
 	if triangles > 0 && retryIGESView(format, parsed.View, err, facts, o.Background) {
-		camera, model, err = c.recoverIGESView(ctx, renderDeadline, mesh, triangles, meshBounds, jobDir, outPath, o, camera.view, err)
+		camera, model, err = c.recoverIGESView(ctx, renderDeadline, source, triangles, meshBounds, jobDir, outPath, o, camera.view, err)
 	}
 	if err != nil {
-		if verdict.Segments == 0 || !cadMatchesOutline(model, o.Background, mesh, verdict.Segments, meshBounds, camera.projection) {
+		if verdict.Segments == 0 || !facts.matchesOutline(model, o.Background, viewport, mesh, verdict.Segments, meshBounds, camera.projection) {
 			return err
 		}
 	}
@@ -207,7 +215,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 			return fmt.Errorf("cad: %w: %v", ErrCADMeasurementsInvalid, factorErr)
 		}
 		o.View = camera.view
-		annotated, err := cadDimensionImage(model, meshBounds, doc, o, factor, camera.projection)
+		annotated, err := source.layout.annotate(model, meshBounds, doc, o, factor, camera.projection)
 		if err != nil {
 			return fmt.Errorf("cad: annotate dimensions: %w", err)
 		}
@@ -283,6 +291,12 @@ func (c CADRenderConverter) renderStage(ctx context.Context, jobDir string, sour
 	// A frame that gets dimension labels will be encoded again in Go.
 	if *o.Dimensions {
 		args = append(args, "--compression", "2")
+		if source.layout != nil && source.layout.technical {
+			args = append(args, "--dimension-fit")
+			for _, span := range source.layout.fit() {
+				args = append(args, strconv.FormatFloat(span, 'f', -1, 64))
+			}
+		}
 	}
 	if source.segments > 0 {
 		args = append(args, "--segments", strconv.Itoa(source.segments))

@@ -10,6 +10,37 @@ import (
 	"testing"
 )
 
+func TestJudgeCADDimensionViewport(t *testing.T) {
+	const size, viewport = 256, 220
+	for _, tc := range []struct {
+		name         string
+		part         image.Rectangle
+		width        int
+		full, fitted bool
+	}{
+		{"visible in model area", image.Rect(70, 80, 186, 176), size, false, true},
+		{"still too small", image.Rect(80, 80, 176, 176), size, false, false},
+		{"intrudes into model margin", image.Rect(20, 80, 186, 176), size, true, false},
+		{"wrong PNG size", image.Rect(50, 80, 176, 176), viewport, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := image.NewRGBA(image.Rect(0, 0, tc.width, tc.width))
+			draw.Draw(img, tc.part, image.Black, image.Point{}, draw.Src)
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, img); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := JudgeCADPNG(bytes.NewReader(buf.Bytes()), size, CADBackgroundTr); (err == nil) != tc.full {
+				t.Fatalf("full-frame validation: %v, want accepted=%v", err, tc.full)
+			}
+			_, facts, err := cadJudgeViewport(&buf, size, viewport, CADBackgroundTr)
+			if tc.fitted && (err != nil || facts.Mode != "blob") || !tc.fitted && !errors.Is(err, ErrCADRenderRejected) {
+				t.Fatalf("viewport validation: %s, %v", facts.Mode, err)
+			}
+		})
+	}
+}
+
 func TestJudgeCADPNGSurfaceVisibility(t *testing.T) {
 	const size = 256
 	face := image.Rect(26, 60, 230, 196)

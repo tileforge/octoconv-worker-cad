@@ -3,6 +3,8 @@
 package convert
 
 import (
+	"bytes"
+	_ "embed"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,6 +13,42 @@ import (
 	"github.com/tileforge/octoconv-worker-cad/internal/measurements"
 	"github.com/tileforge/octoconv-worker-cad/internal/sandbox"
 )
+
+//go:embed testdata/cad/synthetic/sparse-star.iges
+var sparseStarIGES []byte
+
+func TestIGESDimensionedSparseOutline(t *testing.T) {
+	helper, err := sandbox.ResolveHelper("CAD_SANDBOX_DISABLED")
+	if err != nil || len(helper) == 0 {
+		t.Fatalf("sandbox unavailable: %v", err)
+	}
+	c := CADRenderConverter{CADConverter{}.WithSandbox(helper)}
+	// The eight edges enclose 2.09% of the top view. Reserving space for
+	// labels reduces the area below 2% of the full PNG.
+	narrow := bytes.ReplaceAll(sparseStarIGES, []byte("0.027"), []byte("0.018"))
+	for _, tc := range []struct {
+		name       string
+		data       []byte
+		dimensions bool
+		want       error
+	}{
+		{"plain", sparseStarIGES, false, nil},
+		{"dimensioned", sparseStarIGES, true, nil},
+		{"too narrow", narrow, true, ErrCADRenderRejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src, dst := filepath.Join(dir, "star.iges"), filepath.Join(dir, "out.png")
+			if err := os.WriteFile(src, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			opts := map[string]any{"view": "top", "size": 1280, "dimensions": tc.dimensions}
+			if err := c.Convert(t.Context(), src, dst, opts); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
 
 func TestIGESCurves(t *testing.T) {
 	root := os.Getenv("CAD_IGES_CASES")
