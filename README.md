@@ -77,7 +77,23 @@ The draft has no dimensions, is 256–512 px square and uses a separate temporar
 
 A version 3 CAD assignment can carry `extensions.cad_step_cache_scope` from the core. It partitions the worker's memory by client and session. Older cores, assignments without a valid scope and non-STEP inputs bypass reuse. No public option or manifest change is required.
 
-The worker keeps one validated STEP mesh and its measurements draft in memory for at most 60 seconds after a successful conversion. The combined limit is 64 MiB. A hit does not extend the deadline. A new eligible result replaces the previous entry. A session close or process exit drops it. The worker does not cache input files or rendered images.
+The model render worker and `cadbench --batch` read these environment variables at startup. Restart the worker to apply changes. An unset or blank value selects the default. Set any limit to zero to disable reuse. Negative, malformed or overflowing values fail startup.
+
+| Variable | Default | Limit per worker |
+| --- | --- | --- |
+| `CAD_STEP_CACHE_MAX_ENTRIES` | `1` | Number of geometry variants across all clients |
+| `CAD_STEP_CACHE_MAX_MIB` | `64` | Total retained mesh and serialized measurement data in whole MiB |
+| `CAD_STEP_CACHE_TTL` | `60s` | Lifetime of each entry after insertion, given as a Go duration |
+
+For example, a worker with enough memory for a larger cache can use the following settings.
+
+```dotenv
+CAD_STEP_CACHE_MAX_ENTRIES=20
+CAD_STEP_CACHE_MAX_MIB=512
+CAD_STEP_CACHE_TTL=15m
+```
+
+On insertion the worker removes expired entries, then evicts the least recently used entries until both limits are met. A hit updates recency without extending the deadline. A result larger than the entire budget skips storage and leaves the existing entries intact. Allow additional memory for bookkeeping, active jobs and rendering. The worker never caches input files or rendered images. Closing the session or stopping the worker clears the cache.
 
 Every request downloads and checks the assigned file. The key includes its SHA-256 digest, scope, resolved quality, source-color mode, ordered body indices and fallback configuration. A different view, tint, finish or output size can reuse geometry. Each hit receives a fresh mesh buffer and a private measurements draft. The worker seals and validates the mesh, applies unit options, renders with VTK and checks the new PNG. A mesh from the optional Rust fallback retains the Open CASCADE reference and per-body properties. The worker checks each body against that reference on every hit before writing a new draft. A request sent to a different worker imports the model again.
 

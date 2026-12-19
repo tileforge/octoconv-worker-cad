@@ -194,7 +194,7 @@ func loadProtocolDial() (protocolDial, error) {
 }
 
 type protocolClient struct {
-	previews     convert.STEPPreviewCache
+	previews     *convert.STEPPreviewCache
 	core         *url.URL
 	coreHTTP     *http.Client
 	fileHTTP     *http.Client
@@ -239,7 +239,7 @@ func newProtocolClient(dial protocolDial) (*protocolClient, error) {
 	sum := sha256.Sum256(manifest)
 	coreTLS := protocolTLS(pool, cert, dial.core.Hostname())
 	fileTLS := protocolTLS(pool, cert, "")
-	return &protocolClient{
+	client := &protocolClient{
 		core:        dial.core,
 		coreHTTP:    protocolHTTP(coreTLS),
 		fileHTTP:    protocolHTTP(fileTLS),
@@ -249,7 +249,14 @@ func newProtocolClient(dial protocolDial) (*protocolClient, error) {
 		operation:   operation,
 		engineLimit: dial.engineLimit,
 		term:        make(chan struct{}),
-	}, nil
+	}
+	if operation == convert.OperationRender && schema.SupportedModelRenderDigest(client.manifestSHA) {
+		client.previews, err = convert.STEPPreviewCacheFromEnv()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return client, nil
 }
 
 func protocolTLS(pool *x509.CertPool, cert tls.Certificate, serverName string) *tls.Config {
@@ -914,7 +921,7 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
 	}
 	if renderer, ok := conv.(convert.CADRenderConverter); ok && scope != "" {
-		conv = renderer.WithSTEPPreviewCache(&c.previews, scope)
+		conv = renderer.WithSTEPPreviewCache(c.previews, scope)
 	}
 	dir, err := os.MkdirTemp("", "octoconv-cad-")
 	if err != nil {

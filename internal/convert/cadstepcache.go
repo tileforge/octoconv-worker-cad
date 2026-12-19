@@ -8,22 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync"
-	"time"
 )
-
-const (
-	stepCacheBytes    = 64 << 20
-	stepCacheLifetime = time.Minute
-)
-
-// STEPPreviewCache keeps at most the last successful STEP geometry. Its zero
-// value is ready for use. A worker session owns the cache, never a sandbox.
-type STEPPreviewCache struct {
-	mu      sync.Mutex
-	current *stepGeometry
-	expiry  *time.Timer
-}
 
 type stepKey struct {
 	scope        string
@@ -38,7 +23,6 @@ type stepKey struct {
 // The renderer never receives a handle to the cache itself.
 type stepGeometry struct {
 	key            stepKey
-	expires        time.Time
 	triangles      int
 	mesh, metadata []byte
 	retry          bool
@@ -96,13 +80,7 @@ func (r *stepReuse) lookup(format, input string, opts CADOpts, fallback bool) *s
 	}
 	key := stepKey{scope: r.key.scope, quality: opts.Quality, sourceColors: opts.usesSourceColors(), fallback: fallback, bodies: string(raw)}
 	copy(key.digest[:], h.Sum(nil))
-	request := &stepReuse{cache: r.cache, key: key}
-	r.cache.mu.Lock()
-	defer r.cache.mu.Unlock()
-	if entry := r.cache.current; entry != nil && entry.key == key && time.Now().Before(entry.expires) {
-		request.hit = entry
-	}
-	return request
+	return &stepReuse{cache: r.cache, key: key, hit: r.cache.get(key)}
 }
 
 func (g *stepGeometry) restore(ctx context.Context, mesh *os.File, path string) (cadVerdict, error) {
@@ -129,8 +107,9 @@ func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDra
 	if r == nil || r.hit != nil || ctx.Err() != nil || draft.Format != "step" || draft.Triangles < 1 {
 		return
 	}
+	maxBytes := r.cache.limits().bytes
 	info, err := mesh.Stat()
-	if err != nil || info.Size() <= 0 || info.Size() > stepCacheBytes {
+	if err != nil || info.Size() <= 0 || info.Size() > maxBytes {
 		return
 	}
 	// Re-encode the validated draft instead of reopening a sandbox file.
@@ -139,7 +118,7 @@ func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDra
 		metadata = cachedStepRetry{Reference: verdict.retryReference, Bodies: verdict.StepBodies}
 	}
 	body, err := json.Marshal(metadata)
-	if err != nil || len(body) > cadMeasureDraftMaxBytes || info.Size()+int64(len(body)) > stepCacheBytes {
+	if err != nil || len(body) > cadMeasureDraftMaxBytes || info.Size() > maxBytes-int64(len(body)) {
 		return
 	}
 	data := make([]byte, info.Size())
@@ -147,34 +126,5 @@ func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDra
 		return
 	}
 	entry := &stepGeometry{key: r.key, mesh: data, metadata: body, triangles: draft.Triangles, retry: verdict.retryReference != nil}
-	r.cache.store(entry, stepCacheLifetime)
-}
-
-func (c *STEPPreviewCache) store(entry *stepGeometry, lifetime time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.expiry != nil {
-		c.expiry.Stop()
-	}
-	entry.expires = time.Now().Add(lifetime)
-	c.current = entry
-	c.expiry = time.AfterFunc(lifetime, func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.current == entry {
-			c.current = nil
-			c.expiry = nil
-		}
-	})
-}
-
-// Clear releases the cached entry when the owning worker session ends.
-func (c *STEPPreviewCache) Clear() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.expiry != nil {
-		c.expiry.Stop()
-	}
-	c.current = nil
-	c.expiry = nil
+	r.cache.store(entry)
 }

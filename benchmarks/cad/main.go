@@ -53,6 +53,11 @@ func run() error {
 // a fresh job directory, samples RSS and verifies each output before the next
 // line. Converter failures are data, while a broken transport stops the run.
 func runBatch(converter convert.CADConverter) error {
+	cache, err := convert.STEPPreviewCacheFromEnv()
+	if err != nil {
+		return err
+	}
+	defer cache.Clear()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := convert.CADPreflight(ctx, &converter); err != nil {
@@ -63,7 +68,6 @@ func runBatch(converter convert.CADConverter) error {
 	if err := out.Encode(map[string]bool{"ready": true}); err != nil {
 		return err
 	}
-	var cache convert.STEPPreviewCache
 	scanner := bufio.NewScanner(os.Stdin)
 	for scanner.Scan() {
 		var req struct {
@@ -78,7 +82,7 @@ func runBatch(converter convert.CADConverter) error {
 		ctx, cancel := context.WithTimeout(context.Background(), convert.CADDefaultEngineTimeout)
 		timer := stageTimer{elapsed: make(map[string]int64)}
 		start := time.Now()
-		renderer := worker.WithSTEPPreviewCache(&cache, req.CacheScope)
+		renderer := worker.WithSTEPPreviewCache(cache, req.CacheScope)
 		err := renderer.ConvertWithStages(ctx, req.Input, req.Output, req.Options, &timer)
 		end := time.Now()
 		cancel()
