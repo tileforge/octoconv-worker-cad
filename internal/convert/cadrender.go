@@ -186,9 +186,7 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	if err := writeNewFile(sidecar, body, 0o600); err != nil {
 		return fmt.Errorf("cad: write measurements: %w", err)
 	}
-	if verdict.retryReference == nil {
-		c.reuse.save(ctx, mesh, draft)
-	}
+	c.reuse.save(ctx, mesh, draft, verdict)
 	return nil
 }
 

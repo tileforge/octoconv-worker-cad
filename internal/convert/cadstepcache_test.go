@@ -94,11 +94,11 @@ func TestSTEPPreviewCacheRestoresFreshBuffers(t *testing.T) {
 	req := &stepReuse{cache: &cache}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	req.save(ctx, mesh, draft)
+	req.save(ctx, mesh, draft, cadVerdict{})
 	if cache.current != nil {
 		t.Fatal("canceled render populated cache")
 	}
-	req.save(t.Context(), mesh, draft)
+	req.save(t.Context(), mesh, draft, cadVerdict{})
 	cache.mu.Lock()
 	entry := cache.current
 	cache.mu.Unlock()
@@ -137,7 +137,7 @@ func TestSTEPPreviewCacheRestoresFreshBuffers(t *testing.T) {
 	if err := large.Truncate(stepCacheBytes + 1); err != nil {
 		t.Fatal(err)
 	}
-	req.save(t.Context(), large, draft)
+	req.save(t.Context(), large, draft, cadVerdict{})
 	if cache.current != nil {
 		t.Fatal("oversized geometry cached")
 	}
@@ -176,4 +176,69 @@ func TestSTEPPreviewCacheExpiryAndReplacement(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("cache did not expire while idle")
+}
+
+func TestSTEPPreviewCacheRechecksFallbackBodies(t *testing.T) {
+	dir := t.TempDir()
+	source, err := newRenderMesh(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	zero, x, y, z := [3]float32{}, [3]float32{1, 0, 0}, [3]float32{0, 1, 0}, [3]float32{0, 0, 1}
+	faces := [][3][3]float32{{zero, y, x}, {zero, x, z}, {zero, z, y}, {x, y, z}}
+	if err := binary.Write(source, binary.LittleEndian, faces); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validateRenderMesh(source, 4, false); err != nil {
+		t.Fatal(err)
+	}
+	ref := stepTestReference()
+	body := ref.Bodies[0]
+	body.Triangles = 4
+	draft := ref.Draft
+	draft.Triangles = 4
+	var cache STEPPreviewCache
+	t.Cleanup(cache.Clear)
+	req := &stepReuse{cache: &cache}
+	req.save(t.Context(), source, draft, cadVerdict{retryReference: ref, StepBodies: []cadStepBody{body}, Triangles: 4})
+	cache.mu.Lock()
+	entry := cache.current
+	cache.mu.Unlock()
+	if entry == nil {
+		t.Fatal("valid fallback was not retained")
+	}
+	for _, wrong := range []bool{true, false} {
+		f, err := newRenderMesh(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "out.json")
+		v, err := entry.restore(t.Context(), f, path)
+		if err != nil || v.retryReference == nil {
+			t.Fatalf("missing OCCT reference: %v", err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("draft published before verification")
+		}
+		bounds, err := validateRenderMesh(f, v.Triangles, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wrong {
+			v.StepBodies[0].Volume *= 2
+		}
+		err = v.saveStepDraft(t.Context(), f, bounds, path)
+		f.Close()
+		if wrong {
+			if !errors.Is(err, ErrCADUnreadable) {
+				t.Fatal("accepted incorrect body volume")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("published rejected measurements")
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 }

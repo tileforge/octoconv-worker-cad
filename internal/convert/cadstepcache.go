@@ -37,10 +37,18 @@ type stepKey struct {
 // Published entries are immutable. A hit copies into a fresh job buffer.
 // The renderer never receives a handle to the cache itself.
 type stepGeometry struct {
-	key         stepKey
-	expires     time.Time
-	triangles   int
-	mesh, draft []byte
+	key            stepKey
+	expires        time.Time
+	triangles      int
+	mesh, metadata []byte
+	retry          bool
+}
+
+// A fallback hit must repeat the per-body verification against the OCCT
+// reference before writing its draft. Keep both sets of measurements.
+type cachedStepRetry struct {
+	Reference *cadStepReference
+	Bodies    []cadStepBody
 }
 
 type stepReuse struct {
@@ -104,13 +112,20 @@ func (g *stepGeometry) restore(ctx context.Context, mesh *os.File, path string) 
 	if _, err := mesh.WriteAt(g.mesh, 0); err != nil {
 		return cadVerdict{}, err
 	}
-	if err := writeNewFile(path, g.draft, 0600); err != nil {
+	v := cadVerdict{Stage: cadStageMesh, Verdict: "ok", Triangles: g.triangles}
+	if g.retry {
+		var retry cachedStepRetry
+		if err := json.Unmarshal(g.metadata, &retry); err != nil || !retry.Reference.complete() {
+			return cadVerdict{}, ErrCADUnreadable
+		}
+		v.retryReference, v.StepBodies = retry.Reference, retry.Bodies
+	} else if err := writeNewFile(path, g.metadata, 0600); err != nil {
 		return cadVerdict{}, err
 	}
-	return cadVerdict{Stage: cadStageMesh, Verdict: "ok", Triangles: g.triangles}, nil
+	return v, nil
 }
 
-func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDraft) {
+func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDraft, verdict cadVerdict) {
 	if r == nil || r.hit != nil || ctx.Err() != nil || draft.Format != "step" || draft.Triangles < 1 {
 		return
 	}
@@ -119,7 +134,11 @@ func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDra
 		return
 	}
 	// Re-encode the validated draft instead of reopening a sandbox file.
-	body, err := json.Marshal(draft)
+	var metadata any = draft
+	if verdict.retryReference != nil {
+		metadata = cachedStepRetry{Reference: verdict.retryReference, Bodies: verdict.StepBodies}
+	}
+	body, err := json.Marshal(metadata)
 	if err != nil || len(body) > cadMeasureDraftMaxBytes || info.Size()+int64(len(body)) > stepCacheBytes {
 		return
 	}
@@ -127,7 +146,7 @@ func (r *stepReuse) save(ctx context.Context, mesh *os.File, draft cadMeasureDra
 	if _, err = mesh.ReadAt(data, 0); err != nil || ctx.Err() != nil {
 		return
 	}
-	entry := &stepGeometry{key: r.key, mesh: data, draft: body, triangles: draft.Triangles}
+	entry := &stepGeometry{key: r.key, mesh: data, metadata: body, triangles: draft.Triangles, retry: verdict.retryReference != nil}
 	r.cache.store(entry, stepCacheLifetime)
 }
 
