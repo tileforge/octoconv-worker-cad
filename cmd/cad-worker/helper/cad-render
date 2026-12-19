@@ -551,15 +551,33 @@ def technical_metal(surf):
     """, False)
 
 
+def clean_surface(poly):
+    from vtkmodules.vtkFiltersCore import vtkCleanPolyData
+
+    clean = vtkCleanPolyData()
+    # The default 50³ grid leaves crowded buckets on dense assemblies.
+    # Grow the lookup table with the point count, up to 16 MiB of pointers.
+    # Keep exact matching and the original traversal order for face colours.
+    points = poly.GetNumberOfPoints()
+    if points > 50**3:
+        from vtkmodules.vtkCommonDataModel import vtkMergePoints
+
+        divisions = min(128, math.ceil(math.cbrt(points)))
+        locator = vtkMergePoints()
+        locator.AutomaticOff()
+        locator.SetDivisions(divisions, divisions, divisions)
+        clean.SetLocator(locator)
+    clean.SetInputData(poly)
+    clean.Update()
+    return clean
+
+
 def add_surface(renderer, poly, surface, mode, profile, spans, center, diag, camera):
-    from vtkmodules.vtkFiltersCore import vtkCleanPolyData, vtkPolyDataNormals
+    from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
     from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper
 
     material, color, finish = surface
-    clean = vtkCleanPolyData()
-    clean.SetInputData(poly)
-    clean.Update()
-
+    clean = clean_surface(poly)
     normals = vtkPolyDataNormals()
     normals.SetInputConnection(clean.GetOutputPort())
     normals.SetFeatureAngle(FEATURE_ANGLE)
@@ -614,7 +632,6 @@ def add_surface(renderer, poly, surface, mode, profile, spans, center, diag, cam
 
 def render(fd, args):
     from vtkmodules.vtkCommonCore import vtkObject
-    from vtkmodules.vtkIOGeometry import vtkSTLReader
     from vtkmodules.vtkIOImage import vtkPNGWriter
     from vtkmodules.vtkRenderingCore import (
         vtkLight, vtkRenderer, vtkWindowToImageFilter,
@@ -632,6 +649,8 @@ def render(fd, args):
     elif args.mesh_fd is not None:
         poly, parts = shared_polydata(args.mesh_fd, surfaces)
     else:
+        from vtkmodules.vtkIOGeometry import vtkSTLReader
+
         reader = vtkSTLReader()
         reader.SetFileName(args.src)
         reader.Update()
