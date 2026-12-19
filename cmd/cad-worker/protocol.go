@@ -723,13 +723,32 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		}
 		return c.fail(ctx, asgn, cadEngineCode(err), safeMessage(err))
 	}
-	if stopped, err := c.reportProgress(ctx, attemptCtx, &flag, asgn, 0); stopped || err != nil {
-		return err
-	}
-
-	produced, measured, err := c.convert(attemptCtx, in.Format, out.Format, src, deadline, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope())
+	// The converter reports stage entry synchronously. Stop its engine
+	// context on a failed progress call and preserve the protocol error.
+	engineCtx, stopEngine := context.WithTimeout(attemptCtx, c.engineLimit)
+	defer stopEngine()
+	var progressErr error
+	sink := stageSink(func(update convert.StageUpdate) {
+		if progressErr != nil {
+			return
+		}
+		progressErr = c.postStage(engineCtx, asgn, update)
+		if progressErr != nil {
+			stopEngine()
+		}
+	})
+	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink)
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
+	}
+	if progressErr != nil {
+		if errors.Is(progressErr, errAttemptNotActive) {
+			return c.lostLease(ctx, &flag, asgn)
+		}
+		if errors.Is(progressErr, context.DeadlineExceeded) {
+			return c.fail(ctx, asgn, cadEngineCode(progressErr), safeMessage(progressErr))
+		}
+		return progressErr
 	}
 	if err != nil {
 		if errors.Is(err, errOriginRejected) {
@@ -742,9 +761,6 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 	}
 	if measurements != nil && len(measured) == 0 {
 		return c.fail(ctx, asgn, "engine_error", "assignment")
-	}
-	if stopped, err := c.reportProgress(ctx, attemptCtx, &flag, asgn, 99); stopped || err != nil {
-		return err
 	}
 	if err := c.putFile(attemptCtx, out.Href, produced, convert.MIMEType(out.Format)); err != nil {
 		if done, stopErr := c.alreadyStopped(ctx, &flag); done {
@@ -880,7 +896,7 @@ func (a assignmentJSON) stepCacheScope() string {
 	return scope
 }
 
-func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, deadline time.Time, maxOut int64, opts map[string]any, scope string) ([]byte, []byte, error) {
+func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink) ([]byte, []byte, error) {
 	conv, ok := convert.Default.LookupOp(c.operation, from, to)
 	if !ok {
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
@@ -898,13 +914,12 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	if err := os.WriteFile(inPath, src, 0o600); err != nil {
 		return nil, nil, err
 	}
-	budget := c.engineLimit
-	if until := time.Until(deadline); until < budget {
-		budget = until
+	if staged, ok := conv.(convert.StageConverter); ok {
+		err = staged.ConvertWithStages(ctx, inPath, outPath, opts, sink)
+	} else {
+		err = conv.Convert(ctx, inPath, outPath, opts)
 	}
-	convertCtx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-	if err := conv.Convert(convertCtx, inPath, outPath, opts); err != nil {
+	if err != nil {
 		return nil, nil, err
 	}
 	primary, err := readLimitedJobFile(outPath, maxOut)
@@ -1141,46 +1156,41 @@ func (c *protocolClient) renew(ctx context.Context, asgn assignmentJSON) (time.T
 	return when, lease.Control, nil
 }
 
+type stageSink func(convert.StageUpdate)
+
+func (s stageSink) Stage(u convert.StageUpdate) { s(u) }
+
 type progressJSON struct {
-	ProtocolVersion int `json:"protocol_version"`
-	Percent         int `json:"percent"`
+	ProtocolVersion int    `json:"protocol_version"`
+	Percent         *int   `json:"percent"` // Required null for stage-based CAD progress.
+	Stage           string `json:"stage"`
+	StageIndex      int    `json:"stage_index"`
+	StageCount      int    `json:"stage_count"`
 }
 
-func (c *protocolClient) reportProgress(ctx, attemptCtx context.Context, flag *stopFlag, asgn assignmentJSON, percent int) (stopped bool, err error) {
-	err = c.postProgress(attemptCtx, asgn, percent)
-	if err == nil {
-		return false, nil
-	}
-	if done, stopErr := c.alreadyStopped(ctx, flag); done {
-		return true, stopErr
-	}
-	if errors.Is(err, errAttemptNotActive) {
-		return true, c.lostLease(ctx, flag, asgn)
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return true, c.fail(ctx, asgn, cadEngineCode(err), safeMessage(err))
-	}
-	return false, err
-}
-
-func (c *protocolClient) postProgress(ctx context.Context, asgn assignmentJSON, percent int) error {
-	if percent < 0 || percent > 99 {
-		return errors.New("progress")
-	}
-	body, err := json.Marshal(progressJSON{ProtocolVersion: protocolVersion, Percent: percent})
+func (c *protocolClient) postStage(ctx context.Context, asgn assignmentJSON, u convert.StageUpdate) error {
+	body, err := json.Marshal(progressJSON{ProtocolVersion: protocolVersion, Stage: u.Stage, StageIndex: u.Index, StageCount: u.Count})
 	if err != nil {
 		return err
 	}
-	_, err = c.postCore(
-		ctx,
-		"/worker/v1/attempts/"+url.PathEscape(asgn.AttemptID)+"/progress",
-		body,
-		c.sessionToken,
-		asgn.AttemptToken,
-		false,
-		0,
-	)
-	return err
+	path := "/worker/v1/attempts/" + url.PathEscape(asgn.AttemptID) + "/progress"
+	send := func() error {
+		_, err := c.postCore(ctx, path, body, c.sessionToken, asgn.AttemptToken, false, 0)
+		return err
+	}
+	err = send()
+	// A drawing can enter five or six stages inside the core's four-update
+	// window. A 429 leaves the attempt active. Retry only that stage once.
+	var status *statusError
+	if !errors.As(err, &status) || status.status != http.StatusTooManyRequests || status.code != "rate_limited" {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return send()
+	}
 }
 
 type failJSON struct {
