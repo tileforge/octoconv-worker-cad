@@ -8,9 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
 
 func TestSTEPPreviewReuseKeys(t *testing.T) {
@@ -36,7 +34,7 @@ func TestSTEPPreviewReuseKeys(t *testing.T) {
 		t.Fatal("first render should miss")
 	}
 	entry := &stepGeometry{key: r.key}
-	cache.store(entry, time.Minute)
+	cache.store(entry)
 	changed := opts
 	changed.Material, changed.View, changed.Finish, changed.Color, changed.RenderMode = "aluminum", "front", "anodized", "blue", "realistic"
 	changed.Size, changed.Dimensions = new(256), new(false)
@@ -95,13 +93,11 @@ func TestSTEPPreviewCacheRestoresFreshBuffers(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	req.save(ctx, mesh, draft, cadVerdict{})
-	if cache.current != nil {
+	if cache.get(req.key) != nil {
 		t.Fatal("canceled render populated cache")
 	}
 	req.save(t.Context(), mesh, draft, cadVerdict{})
-	cache.mu.Lock()
-	entry := cache.current
-	cache.mu.Unlock()
+	entry := cache.get(req.key)
 	if entry == nil {
 		t.Fatal("missing cached geometry")
 	}
@@ -134,48 +130,13 @@ func TestSTEPPreviewCacheRestoresFreshBuffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer large.Close()
-	if err := large.Truncate(stepCacheBytes + 1); err != nil {
+	if err := large.Truncate(cache.limits().bytes + 1); err != nil {
 		t.Fatal(err)
 	}
 	req.save(t.Context(), large, draft, cadVerdict{})
-	if cache.current != nil {
+	if cache.get(req.key) != nil {
 		t.Fatal("oversized geometry cached")
 	}
-}
-
-func TestSTEPPreviewCacheExpiryAndReplacement(t *testing.T) {
-	var cache STEPPreviewCache
-	t.Cleanup(cache.Clear)
-	var wg sync.WaitGroup
-	for range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cache.store(&stepGeometry{}, time.Millisecond)
-		}()
-	}
-	wg.Wait()
-	last := &stepGeometry{}
-	cache.store(last, time.Minute)
-	time.Sleep(10 * time.Millisecond)
-	cache.mu.Lock()
-	same := cache.current == last
-	cache.mu.Unlock()
-	if !same {
-		t.Fatal("old timer evicted replacement")
-	}
-	cache.store(&stepGeometry{}, time.Millisecond)
-	until := time.Now().Add(time.Second)
-	for time.Now().Before(until) {
-		cache.mu.Lock()
-		empty := cache.current == nil && cache.expiry == nil
-		cache.mu.Unlock()
-		if empty {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("cache did not expire while idle")
 }
 
 func TestSTEPPreviewCacheRechecksFallbackBodies(t *testing.T) {
@@ -202,9 +163,7 @@ func TestSTEPPreviewCacheRechecksFallbackBodies(t *testing.T) {
 	t.Cleanup(cache.Clear)
 	req := &stepReuse{cache: &cache}
 	req.save(t.Context(), source, draft, cadVerdict{retryReference: ref, StepBodies: []cadStepBody{body}, Triangles: 4})
-	cache.mu.Lock()
-	entry := cache.current
-	cache.mu.Unlock()
+	entry := cache.get(req.key)
 	if entry == nil {
 		t.Fatal("valid fallback was not retained")
 	}
