@@ -198,12 +198,13 @@ func (c CADRenderConverter) ConvertWithStages(ctx context.Context, inPath, outPa
 	}
 
 	st.enter(cadStageJudge)
-	model, facts, err := readCADPreview(outPath, o, source.layout.viewport(camera, meshBounds, *o.Size))
+	viewport := source.layout.viewport(camera, meshBounds, *o.Size)
+	model, facts, err := readCADPreview(outPath, o, viewport)
 	if triangles > 0 && retryIGESView(format, parsed.View, err, facts, o.Background) {
 		camera, model, err = c.recoverIGESView(ctx, renderDeadline, source, triangles, meshBounds, jobDir, outPath, o, camera.view, err)
 	}
 	if err != nil {
-		if verdict.Segments == 0 || !cadMatchesOutline(model, o.Background, mesh, verdict.Segments, meshBounds, camera.projection) {
+		if verdict.Segments == 0 || !facts.matchesOutline(model, o.Background, viewport, mesh, verdict.Segments, meshBounds, camera.projection) {
 			return err
 		}
 	}

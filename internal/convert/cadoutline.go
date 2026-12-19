@@ -11,16 +11,16 @@ import (
 // A wire drawing has no filled surface. For a sparse frame, compare its
 // unannotated pixels to the actual projected segments in both directions.
 // Require one ordered, closed contour with a substantial projected interior.
-func cadMatchesOutline(img image.Image, background string, mesh io.ReaderAt, segments int, box stlBounds, p cadProjection) bool {
+func (f CADPixelFacts) matchesOutline(img image.Image, background string, viewport int, mesh io.ReaderAt, segments int, box stlBounds, p cadProjection) bool {
 	if img == nil || segments < 3 || segments > 8192 {
 		return false
 	}
 	size := img.Bounds().Dx()
-	var f CADPixelFacts
-	cadMeasure(img, &f, nil)
-	f.HasAlpha = f.FracTransparent > 0 // A fully transparent outer ring requires alpha.
-	if f.Frac >= cadBlobFracMin || f.Margin < int(cadMarginMin*float64(size)) ||
-		float64(max(f.BoxW, f.BoxH)) < cadExtentMin*float64(size) || cadJudgeAlpha(&f, background) != nil {
+	// cadJudgeViewport already measured coverage and margins in the model
+	// viewport. Pixel coordinates and stroke matching still use the full PNG.
+	if viewport <= 0 || viewport > size || f.Frac >= cadBlobFracMin ||
+		f.Margin < int(cadMarginMin*float64(viewport)) ||
+		float64(max(f.BoxW, f.BoxH)) < cadExtentMin*float64(viewport) || cadJudgeAlpha(&f, background) != nil {
 		return false
 	}
 
@@ -96,5 +96,5 @@ func cadMatchesOutline(img image.Image, background string, mesh io.ReaderAt, seg
 			}
 		}
 	}
-	return math.Abs(twiceArea) >= 2*cadBlobFracMin*float64(size*size) && covered == f.Count
+	return math.Abs(twiceArea) >= 2*cadBlobFracMin*float64(viewport*viewport) && covered == f.Count
 }
