@@ -13,7 +13,8 @@ STEP and IGES to STL and converts CAD drawings to SVG, PDF or PNG.
 </p>
 
 [Quick start](#quick-start) · [Formats](#capabilities-and-formats) ·
-[Preview options](docs/previews.md) · [Worker setup](docs/worker.md)
+[Preview options](docs/previews.md) · [Worker setup](docs/worker.md) ·
+[Standalone](#standalone-deployment)
 
 ## 3D previews
 
@@ -81,6 +82,18 @@ and the surface area to **22 in²**.
 To try a different finish, replace `'{}'` with
 `'{"material":"copper","finish":"polished"}'` and rerun the example.
 Each run writes to a fresh directory.
+
+## Standalone deployment
+
+For a local installation, add `cad` to `COMPOSE_PROFILES` in
+`deploy/standalone/.env` in the [OctoConv Core checkout](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md).
+Run `docker compose up -d` from `deploy/standalone`. The profile starts
+four workers with separate identities for 3D and drawing operations.
+
+For a renderer on another host, enable the `cad-render` role and follow
+[remote enrollment](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/REMOTE.md). The short role `cad` in `REMOTE_WORKERS`
+selects just the 3D renderer. See [worker setup](docs/worker.md) for
+manual configuration, the STEP cache and upgrades.
 
 ## Documentation
 
