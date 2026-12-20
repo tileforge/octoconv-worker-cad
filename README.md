@@ -87,7 +87,7 @@ Each run writes to a fresh directory.
 
 For a local installation, add `cad` to `COMPOSE_PROFILES` in
 `deploy/standalone/.env` in the [OctoConv Core checkout](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md).
-Run `docker compose up -d` from `deploy/standalone`. The profile starts
+Run `docker compose up -d --build` from `deploy/standalone`. The profile starts
 four workers with separate identities for 3D and drawing operations.
 
 For a renderer on another host, enable the `cad-render` role and follow
