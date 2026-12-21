@@ -107,7 +107,20 @@ manual configuration, the STEP cache and upgrades.
 
 ## Contributing
 
-Run the Go checks and the Rust parser tests from the repository root.
+From the repository root with [mise](https://mise.jdx.dev/), run
+
+```sh
+mise install
+mise run build
+mise run lint
+mise run test
+```
+
+The Go worker goes into `bin/`. The STL and DWG helpers use their
+locked Cargo dependencies and write to each crate's `target/debug/`.
+The experimental STEP helper keeps its [separate instructions](docs/step-fallback.md).
+
+For direct Go and Rust checks, run the following commands.
 
 ```bash
 go build ./...
