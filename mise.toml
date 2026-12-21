@@ -1,0 +1,37 @@
+[tools]
+go = "1.27.5"
+rust = "1.100.1"
+
+[tasks.build]
+description = "Build the cad worker into bin/ and compile the STL and DWG helpers"
+run = [
+  "go build -o ./bin/ ./cmd/...",
+  "cargo build --locked --manifest-path cmd/cad-stl/Cargo.toml",
+  "cargo build --locked --manifest-path cmd/cad-dwg/Cargo.toml",
+]
+
+[tasks.lint]
+description = "Run Go vet and check the Rust helpers"
+# Let Go track target and build-flag changes across calls.
+run = [
+  "go vet ./...",
+  "cargo check --locked --manifest-path cmd/cad-stl/Cargo.toml",
+  "cargo check --locked --manifest-path cmd/cad-dwg/Cargo.toml",
+]
+
+# External tools and services can change between runs.
+[tasks.test]
+description = "Run the worker test suite and the STL and DWG tests"
+run = [
+  "go test -count=1 ./...",
+  "cargo test --locked --manifest-path cmd/cad-stl/Cargo.toml",
+  "cargo test --locked --manifest-path cmd/cad-dwg/Cargo.toml",
+]
+
+[tasks."lint:large-files"]
+description = "Check staged files for more than 100 added lines"
+# Linked worktrees keep their index outside .git. Always read the staged diff.
+run = '''
+changes=$(git diff --cached --numstat) || exit 1
+printf '%s\n' "$changes" | awk -F '\t' '$1 ~ /^[0-9]+$/ && $1 > 100 { print $3 ": " $1 " staged additions"; bad=1 } END { exit bad }'
+'''

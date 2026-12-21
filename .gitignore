@@ -3,3 +3,5 @@
 /bin/
 /cmd/cad-dwg/target/
 /cmd/cad-stl/target/
+/.env
+/mise.local.toml
