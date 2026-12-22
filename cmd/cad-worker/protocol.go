@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tileforge/octoconv/workerpreview"
 	"github.com/tileforge/octoconv/workertelemetry"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/convert"
@@ -703,7 +704,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 
 	bounded, cancelDeadline := context.WithDeadline(ctx, deadline)
 	attemptCtx, cancelAttempt := context.WithCancelCause(bounded)
-	var flag stopFlag
+	flag := stopFlag{previewLease: leaseUntil}
 	c.setActive(&liveAttempt{asgn: asgn, parent: ctx, cancel: cancelAttempt, flag: &flag})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -754,7 +755,12 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 			}
 		}}
 	}
-	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink)
+	var previews conversionPreview
+	if c.operation == convert.OperationConvert {
+		previews.work = workerpreview.New(asgn.Extensions["preview"])
+		defer previews.cleanup()
+	}
+	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, &previews)
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
 	}
@@ -801,6 +807,10 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		}
 		artifacts = append(artifacts, artifactFor("measurements", measurements.Ordinal, measurements.Format, measured))
 	}
+	flag.mu.Lock()
+	previewLease := flag.previewLease
+	flag.mu.Unlock()
+	previewReceipts := previews.publish(attemptCtx, previewLease, c.putFile)
 	if !flag.claim("complete", nil) {
 		if errors.Is(flag.cause(), errSessionClosed) {
 			return errSessionClosed
@@ -810,6 +820,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 	completeBody, err := json.Marshal(completeJSON{
 		ProtocolVersion: protocolVersion,
 		Artifacts:       artifacts,
+		Extensions:      previewReceipts,
 	})
 	if err != nil {
 		return err
@@ -916,7 +927,7 @@ func (a assignmentJSON) stepCacheScope() string {
 	return scope
 }
 
-func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink) ([]byte, []byte, error) {
+func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink, previews *conversionPreview) ([]byte, []byte, error) {
 	conv, ok := convert.Default.LookupOp(c.operation, from, to)
 	if !ok {
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
@@ -928,7 +939,11 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(dir)
+	if previews.work != nil {
+		previews.dir = dir
+	} else {
+		defer os.RemoveAll(dir)
+	}
 	inPath := filepath.Join(dir, "in."+from)
 	outPath := filepath.Join(dir, "out."+to)
 	if err := os.WriteFile(inPath, src, 0o600); err != nil {
@@ -945,6 +960,13 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	primary, err := readLimitedJobFile(outPath, maxOut)
 	if err != nil {
 		return nil, nil, err
+	}
+	if previews.work != nil {
+		if renderer, ok := convert.Default.LookupOp(convert.OperationRender, from, "png"); ok {
+			previews.renderer = renderer
+			previews.input = inPath
+			previews.deadline, _ = ctx.Deadline()
+		}
 	}
 	sidePath := convert.CADMeasurementsPath(outPath)
 	info, statErr := os.Stat(sidePath)
@@ -1051,6 +1073,9 @@ func (c *protocolClient) renewLoop(parent, attempt context.Context, cancelAttemp
 			}
 			if !next.IsZero() {
 				leaseUntil = next
+				flag.mu.Lock()
+				flag.previewLease = next
+				flag.mu.Unlock()
 			}
 			if leaseCovers(leaseUntil, deadline) {
 				timer.Reset(untilFire(leaseUntil))
@@ -1279,6 +1304,7 @@ func (c *protocolClient) postStopped(ctx context.Context, asgn assignmentJSON, r
 }
 
 type completeJSON struct {
+	Extensions      map[string]any `json:"extensions,omitempty"`
 	ProtocolVersion int            `json:"protocol_version"`
 	Artifacts       []artifactJSON `json:"artifacts"`
 }
@@ -1455,9 +1481,10 @@ func safeMessage(err error) string {
 }
 
 type stopFlag struct {
-	mu     sync.Mutex
-	reason string
-	err    error
+	previewLease time.Time
+	mu           sync.Mutex
+	reason       string
+	err          error
 }
 
 func (s *stopFlag) claim(reason string, err error) bool {
