@@ -755,11 +755,12 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 			}
 		}}
 	}
-	var previews *workerpreview.Work
+	var previews conversionPreview
 	if c.operation == convert.OperationConvert {
-		previews = workerpreview.New(asgn.Extensions["preview"])
+		previews.work = workerpreview.New(asgn.Extensions["preview"])
+		defer previews.cleanup()
 	}
-	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, previews)
+	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, &previews)
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
 	}
@@ -806,7 +807,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		}
 		artifacts = append(artifacts, artifactFor("measurements", measurements.Ordinal, measurements.Format, measured))
 	}
-	previewReceipts := previews.Upload(attemptCtx, c.putFile)
+	previewReceipts := previews.publish(attemptCtx, c.putFile)
 	if !flag.claim("complete", nil) {
 		if errors.Is(flag.cause(), errSessionClosed) {
 			return errSessionClosed
@@ -923,7 +924,7 @@ func (a assignmentJSON) stepCacheScope() string {
 	return scope
 }
 
-func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink, previews *workerpreview.Work) ([]byte, []byte, error) {
+func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink, previews *conversionPreview) ([]byte, []byte, error) {
 	conv, ok := convert.Default.LookupOp(c.operation, from, to)
 	if !ok {
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
@@ -935,7 +936,11 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(dir)
+	if previews.work != nil {
+		previews.dir = dir
+	} else {
+		defer os.RemoveAll(dir)
+	}
 	inPath := filepath.Join(dir, "in."+from)
 	outPath := filepath.Join(dir, "out."+to)
 	if err := os.WriteFile(inPath, src, 0o600); err != nil {
@@ -953,9 +958,11 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	if err != nil {
 		return nil, nil, err
 	}
-	if previews != nil {
+	if previews.work != nil {
 		if renderer, ok := convert.Default.LookupOp(convert.OperationRender, from, "png"); ok {
-			previews.Generate(ctx, inPath, renderer)
+			previews.renderer = renderer
+			previews.input = inPath
+			previews.deadline, _ = ctx.Deadline()
 		}
 	}
 	sidePath := convert.CADMeasurementsPath(outPath)
