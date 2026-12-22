@@ -105,6 +105,14 @@ manual configuration, the STEP cache and upgrades.
 | [CAD benchmark](benchmarks/cad/README.md) | Inputs, paired results and reproduction steps for 300 models |
 | [OctoConv CAD API](https://github.com/tileforge/octoconv/blob/main/docs/CAD.md) | Supported requests, outputs, limits and errors |
 
+## Optional resource metrics
+
+Set `OCTOCONV_WORKER_METRICS=1` inside a dedicated container with a private
+cgroup v2 namespace to report CPU usage, memory and process uptime to Core.
+100% CPU represents one logical CPU. Set `OCTOCONV_WORKER_VERSION` to an
+optional build identifier. Unsupported counters are omitted. By default
+the worker sends the original protocol v2 heartbeat.
+
 ## Contributing
 
 From the repository root with [mise](https://mise.jdx.dev/), run
