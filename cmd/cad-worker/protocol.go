@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/tileforge/octoconv/workerpreview"
 	"github.com/tileforge/octoconv/workertelemetry"
 
 	"github.com/tileforge/octoconv-worker-cad/internal/convert"
@@ -754,7 +755,11 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 			}
 		}}
 	}
-	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink)
+	var previews *workerpreview.Work
+	if c.operation == convert.OperationConvert {
+		previews = workerpreview.New(asgn.Extensions["preview"])
+	}
+	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, previews)
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
 	}
@@ -801,6 +806,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		}
 		artifacts = append(artifacts, artifactFor("measurements", measurements.Ordinal, measurements.Format, measured))
 	}
+	previewReceipts := previews.Upload(attemptCtx, c.putFile)
 	if !flag.claim("complete", nil) {
 		if errors.Is(flag.cause(), errSessionClosed) {
 			return errSessionClosed
@@ -810,6 +816,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 	completeBody, err := json.Marshal(completeJSON{
 		ProtocolVersion: protocolVersion,
 		Artifacts:       artifacts,
+		Extensions:      previewReceipts,
 	})
 	if err != nil {
 		return err
@@ -916,7 +923,7 @@ func (a assignmentJSON) stepCacheScope() string {
 	return scope
 }
 
-func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink) ([]byte, []byte, error) {
+func (c *protocolClient) convert(ctx context.Context, from, to string, src []byte, maxOut int64, opts map[string]any, scope string, sink convert.StageSink, previews *workerpreview.Work) ([]byte, []byte, error) {
 	conv, ok := convert.Default.LookupOp(c.operation, from, to)
 	if !ok {
 		return nil, nil, fmt.Errorf("no converter for %s %s to %s", c.operation, from, to)
@@ -945,6 +952,11 @@ func (c *protocolClient) convert(ctx context.Context, from, to string, src []byt
 	primary, err := readLimitedJobFile(outPath, maxOut)
 	if err != nil {
 		return nil, nil, err
+	}
+	if previews != nil {
+		if renderer, ok := convert.Default.LookupOp(convert.OperationRender, from, "png"); ok {
+			previews.Generate(ctx, inPath, renderer)
+		}
 	}
 	sidePath := convert.CADMeasurementsPath(outPath)
 	info, statErr := os.Stat(sidePath)
@@ -1279,6 +1291,7 @@ func (c *protocolClient) postStopped(ctx context.Context, asgn assignmentJSON, r
 }
 
 type completeJSON struct {
+	Extensions      map[string]any `json:"extensions,omitempty"`
 	ProtocolVersion int            `json:"protocol_version"`
 	Artifacts       []artifactJSON `json:"artifacts"`
 }

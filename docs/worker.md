@@ -161,3 +161,12 @@ Check both records for an `error` field. Compare `stage_us.mesh` for the
 two views and open `iso.png` and `top.png` in `$batch`. Omit `cache_scope`
 for independent imports. The service accepts the scope only through
 authenticated assignments.
+
+## Automatic previews
+
+With a compatible Core, include a multipart field named `preview` when
+submitting a conversion. For example, `{"enabled":true,"sizes":[128,512,1280],"format":"webp"}`
+requests three square stills from the original input. The feature is off
+by default. The conversion worker uses its local renderer and the same
+job directory. No separate render profile is required for these files.
+Read `outputs` by role. Missing previews do not replace the primary result.
