@@ -15,7 +15,7 @@ RUN /opt/venv/bin/python -I -B /tmp/keeplist/vtk_keeplist.py prune \
       --keeplist /tmp/keeplist/vtk-keeplist.txt --site /opt/venv/lib/python3.11/site-packages \
  && rm -rf /tmp/keeplist
 
-FROM rust:1.100.0-bookworm AS stl
+FROM rust:1.100.1-bookworm AS stl
 WORKDIR /src/cmd/cad-stl
 COPY cmd/cad-stl/Cargo.toml cmd/cad-stl/Cargo.lock ./
 COPY cmd/cad-stl/src ./src

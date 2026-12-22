@@ -36,7 +36,9 @@ fn convert(input: &str, output: &str) -> Result<(), String> {
     let outcome = reader.read_with_stats().map_err(|err| err.to_string())?;
     let mut writer = DxfWriter::new(&outcome.document);
     writer.binary = false;
-    writer.write_to_file(output).map_err(|err| err.to_string())?;
+    writer
+        .write_to_file(output)
+        .map_err(|err| err.to_string())?;
     ascii_dxf(output)
 }
 

@@ -7,7 +7,7 @@ COPY cmd/cad-worker/requirements-dxf.txt /req/requirements-dxf.txt
 RUN /opt/venv/bin/pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes \
       -r /req/requirements-dxf.txt
 
-FROM rust:1.100.0-bookworm AS dwg
+FROM rust:1.100.1-bookworm AS dwg
 WORKDIR /src/cmd/cad-dwg
 COPY cmd/cad-dwg/Cargo.toml cmd/cad-dwg/Cargo.lock ./
 COPY cmd/cad-dwg/src ./src

@@ -1,6 +1,6 @@
 # Optional model image, based on a model worker built from this checkout.
 ARG MODEL_IMAGE=octoconv-cad-worker:model
-FROM rust:1.100.0-bookworm AS step
+FROM rust:1.100.1-bookworm AS step
 WORKDIR /src
 COPY cmd/cad-step/Cargo.toml cmd/cad-step/Cargo.lock ./
 COPY cmd/cad-step/src ./src
