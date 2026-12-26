@@ -358,6 +358,9 @@ func ValidateCADApplicability(engine, operation, source, target string, o CADOpt
 	}
 	switch operation {
 	case OperationConvert:
+		if NormalizeFormat(source) == "stl" && o.Quality != "" {
+			return fmt.Errorf("quality does not apply to an stl source")
+		}
 		other := o
 		other.Quality = ""
 		if !other.isZero() {

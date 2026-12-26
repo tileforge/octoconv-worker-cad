@@ -20,7 +20,7 @@ docker build -f Dockerfile.drawing -t octoconv-cad-worker:drawing .
 | Image | Capability | Version | Manifest |
 |---|---|---:|---|
 | [Model](../Dockerfile) | `octoconv.render.cad` | 3 | [3D previews](../schema/manifest-cad-render.json) |
-| Model | `octoconv.convert.cad` | 1 | [STL export](../schema/manifest-cad-convert.json) |
+| Model | `octoconv.convert.cad` | 2 | [STL and GLB export](../schema/manifest-cad-convert.json) |
 | [Drawing](../Dockerfile.drawing) | `octoconv.render.caddraw` | 1 | [2D previews](../schema/manifest-caddraw-render.json) |
 | Drawing | `octoconv.convert.caddraw` | 1 | [Drawing export](../schema/manifest-caddraw-convert.json) |
 

@@ -837,7 +837,7 @@ def step_styles(doc):
     return styles
 
 
-def face_styles(shape, doc, body_indices):
+def face_styles(shape, doc, body_indices, model=False):
     """Walk in solid_summary order, preserving separate occurrences of shared faces."""
     from OCP.Quantity import Quantity_TOC_sRGB
     from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
@@ -850,13 +850,18 @@ def face_styles(shape, doc, body_indices):
     while pending:
         item, color, group = pending.pop()
         if item.ShapeType() == TopAbs_SOLID:
-            group = groups.get(body, 0)
+            group = body + 1 if model else groups.get(body, 0)
             body += 1
         key = styles.FindIndex(item) if styles is not None else 0
         if key and styles.FindFromIndex(key).IsSetColorSurf():
             rgb = styles.FindFromIndex(key).GetColorSurf().Values(Quantity_TOC_sRGB)
             color = tuple(round(max(0, min(1, c)) * 255) for c in rgb)
         if item.ShapeType() == TopAbs_FACE:
+            if model:
+                # The model export has a separate uint32 per triangle for the
+                # solid index. Zero denotes surfaces outside a solid.
+                yield item, (*(color or (0, 0, 0)), int(color is not None), group)
+                continue
             # The low bit marks a source color. Bits 1..7 select the override.
             yield item, (*(color or (0, 0, 0)), (group << 1) | int(color is not None))
             continue
@@ -880,17 +885,19 @@ def face_indices(faces, start, end):
     return ids
 
 
-def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=None, reuse=False):
+def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=None, reuse=False, model=False):
     """Fill the shared XYZ buffer in world coordinates, preserving face winding."""
     import numpy as np
     from OCP.RWMesh import RWMesh_FaceIterator
 
-    attributes = face_styles(shape, doc, body_indices) if doc is not None or body_indices else None
-    os.ftruncate(mesh_fd, count * (40 if attributes is not None else 36))
+    attributes = face_styles(shape, doc, body_indices, model) if model or doc is not None or body_indices else None
+    os.ftruncate(mesh_fd, count * (44 if model else 40 if attributes is not None else 36))
     with mmap.mmap(mesh_fd, 0, access=mmap.ACCESS_WRITE) as storage:
         triangles = np.ndarray((count, 3, 3), dtype="<f4", buffer=storage)
         if attributes is not None:
             styles = np.ndarray((count, 4), dtype=np.uint8, buffer=storage, offset=count * 36)
+        if model:
+            solids = np.ndarray(count, dtype='<u4', buffer=storage, offset=count * 40)
         offset = 0
         # Keep only the topology of shared STEP faces for this one write.
         # Each occurrence still needs OCCT's world coordinates and its own style.
@@ -904,7 +911,9 @@ def write_faces(shape, mesh_fd, count, doc=None, body_indices=(), face_sizes=Non
                 face, style = next(attributes)
                 if not face.IsSame(faces.Face()):
                     raise ValueError("mesh faces differ from the style traversal")
-                styles[offset:offset + faces.NbTriangles()] = style
+                styles[offset:offset + faces.NbTriangles()] = style[:4]
+                if model:
+                    solids[offset:offset + faces.NbTriangles()] = style[4]
             nodes = np.fromiter(
                 (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper() + 1)),
                 dtype=(np.float32, 3), count=faces.NbNodes())
@@ -1135,7 +1144,7 @@ def retry_small_iges_faces(shape, diag, missing, remaining):
     return True
 
 
-def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False):
+def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, source_colors=False, body_indices=(), allow_step_retry=False, model=False):
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.IGESControl import IGESControl_Reader
     from OCP.IMeshData import IMeshData_Status
@@ -1223,7 +1232,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
             return mesher.IsDone(), mesher.GetStatusFlags(), face_survey(shape)
 
         def write_preview(count):
-            return write_faces(shape, mesh_fd, count, doc, body_indices, reuse=fmt == "step")
+            return write_faces(shape, mesh_fd, count, doc, body_indices, reuse=fmt == "step", model=model)
 
         plan = overlap_plan(shape, workers) if fmt == "step" and mesh_fd is not None and measure else None
         prepared = written = None
@@ -1702,6 +1711,7 @@ def main():
     ap.add_argument("--format", required=True, choices=("step", "iges"))
     ap.add_argument("--quality", choices=sorted(QUALITY), default="standard")
     ap.add_argument("--measure", default="")
+    ap.add_argument("--model-bodies", action="store_true")
     ap.add_argument("--source-colors", action="store_true")
     ap.add_argument("--step-reference", action="store_true")
     ap.add_argument("--body-indices", type=json.loads, default=[])
@@ -1711,11 +1721,13 @@ def main():
             or len(set(args.body_indices)) != len(args.body_indices)
             or (args.body_indices and args.mesh_fd is None)):
         ap.error("invalid solid index list")
+    if args.model_bodies and (args.mesh_fd is None or args.body_indices or args.step_reference):
+        ap.error("model export requires a dedicated mesh")
     if args.source_colors and (args.format != "step" or args.mesh_fd is None):
         ap.error("source colors require a STEP preview")
     fd = os.dup(1)
     os.dup2(2, 1)
-    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors, args.body_indices, args.step_reference)
+    return run(args.format, args.src, args.out, fd, args.quality, args.measure, args.mesh_fd, args.max_triangles, args.source_colors, args.body_indices, args.step_reference, args.model_bodies)
 
 
 if __name__ == "__main__":

@@ -213,6 +213,8 @@ func MIMEType(format string) string {
 		return "model/step"
 	case "iges":
 		return "model/iges"
+	case "glb":
+		return "model/gltf-binary"
 	case "stl":
 		return "model/stl"
 	case "svg":

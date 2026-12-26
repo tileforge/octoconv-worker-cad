@@ -2,7 +2,7 @@
 
 Render 3D parts with dimensions and download their measurements as JSON.
 This [OctoConv](https://github.com/tileforge/octoconv) worker also exports
-STEP and IGES to STL and converts CAD drawings to SVG, PDF or PNG.
+STEP and IGES to STL, creates interactive GLB models and converts CAD drawings to SVG, PDF or PNG.
 
 <p align="center">
   <picture>
@@ -36,10 +36,19 @@ realistic lighting for reflections, soft shadows and surface texture.
 
 | Input | Convert | Render |
 |---|---|---|
-| STEP / STP, IGES / IGS | Binary STL | PNG + JSON |
-| STL | — | PNG + JSON |
+| STEP / STP, IGES / IGS | Binary STL, GLB | PNG + JSON |
+| STL | GLB | PNG + JSON |
 | DXF | SVG, PDF | PNG |
 | DWG | SVG, PDF, PNG | PNG |
+
+With the version 2 CAD conversion manifest, request `convert` with target
+`glb` and empty options. The worker reuses the sandboxed preview mesh to
+build a self-contained binary glTF model in metres with Y up. STEP and IGES solids
+become separate nodes. STL exports as one node even for disconnected shells.
+STEP colors are retained when available. Wire-only
+IGES uses line primitives. STL coordinates are assumed to be millimetres.
+The export is bounded to 64 MiB and 4,096 groups, including loose faces.
+Use a PNG render for dimensions and the measurement report.
 
 The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews

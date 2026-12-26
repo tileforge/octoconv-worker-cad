@@ -132,7 +132,7 @@ func TestManifestPairsStayDisjoint(t *testing.T) {
 		"manifest-cad-convert.json": {
 			id:        "octoconv.convert.cad",
 			operation: "convert",
-			pairs:     []pair{{From: "step", To: "stl"}, {From: "iges", To: "stl"}},
+			pairs:     []pair{{From: "step", To: "stl"}, {From: "iges", To: "stl"}, {From: "step", To: "glb"}, {From: "iges", To: "glb"}, {From: "stl", To: "glb"}},
 		},
 		"manifest-cad-render.json": {
 			id:        "octoconv.render.cad",
@@ -192,7 +192,7 @@ func TestManifestPairsStayDisjoint(t *testing.T) {
 			}
 		}
 	}
-	if len(seen) != 12 {
+	if len(seen) != 15 {
 		t.Fatalf("pairs = %d", len(seen))
 	}
 }
