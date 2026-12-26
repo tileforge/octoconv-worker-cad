@@ -43,8 +43,9 @@ realistic lighting for reflections, soft shadows and surface texture.
 
 With the version 2 CAD conversion manifest, request `convert` with target
 `glb` and empty options. The worker reuses the sandboxed preview mesh to
-build a self-contained binary glTF model in metres with Y up. Each solid
-becomes a separate node. STEP colors are retained when available. Wire-only
+build a self-contained binary glTF model in metres with Y up. STEP and IGES solids
+become separate nodes. STL exports as one node even for disconnected shells.
+STEP colors are retained when available. Wire-only
 IGES uses line primitives. STL coordinates are assumed to be millimetres.
 The export is bounded to 64 MiB and 4,096 groups, including loose faces.
 Use a PNG render for dimensions and the measurement report.
