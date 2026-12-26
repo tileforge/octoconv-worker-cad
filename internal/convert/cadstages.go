@@ -7,6 +7,9 @@ import (
 type cadRouteKey struct{ op, from, to string }
 
 var cadStageRoutes = map[cadRouteKey][]string{
+	{OperationConvert, "step", "glb"}: {cadStageGuard, cadStageMesh, cadStageJudge},
+	{OperationConvert, "iges", "glb"}: {cadStageGuard, cadStageMesh, cadStageJudge},
+	{OperationConvert, "stl", "glb"}:  {cadStageMesh, cadStageJudge},
 	{OperationConvert, "step", "stl"}: {cadStageGuard, cadStageMesh, cadStageJudge},
 	{OperationConvert, "iges", "stl"}: {cadStageGuard, cadStageMesh, cadStageJudge},
 	{OperationRender, "step", "png"}:  {cadStageGuard, cadStageMesh, cadStageRender, cadStageJudge},

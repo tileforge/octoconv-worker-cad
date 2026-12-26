@@ -83,6 +83,7 @@ var (
 )
 
 type CADConverter struct {
+	modelExport   bool
 	reuse         *stepReuse
 	stepFallback  bool
 	shaders       *cadShaderSeed
@@ -98,7 +99,7 @@ type CADConverter struct {
 }
 
 func (CADConverter) Pairs() []Pair {
-	return []Pair{{From: "step", To: "stl"}, {From: "iges", To: "stl"}}
+	return []Pair{{From: "step", To: "stl"}, {From: "iges", To: "stl"}, {From: "step", To: "glb"}, {From: "iges", To: "glb"}, {From: "stl", To: "glb"}}
 }
 
 func (CADConverter) Engine() string { return EngineCAD }
@@ -166,11 +167,15 @@ func (c CADConverter) ConvertWithStages(ctx context.Context, inPath, outPath str
 	if err != nil {
 		return fmt.Errorf("cad: %w", err)
 	}
-	if err := ValidateCADApplicability(EngineCAD, OperationConvert, "", "", o); err != nil {
+	format := NormalizeFormat(filepath.Ext(inPath))
+	target := NormalizeFormat(filepath.Ext(outPath))
+	if err := ValidateCADApplicability(EngineCAD, OperationConvert, format, target, o); err != nil {
 		return fmt.Errorf("cad: %w", err)
 	}
-	format := NormalizeFormat(filepath.Ext(inPath))
-	if target := NormalizeFormat(filepath.Ext(outPath)); (format != "step" && format != "iges") || target != "stl" {
+	if target == "glb" {
+		return c.exportModel(ctx, format, inPath, outPath, o, sink)
+	}
+	if (format != "step" && format != "iges") || target != "stl" {
 		return fmt.Errorf("cad: unsupported conversion %s -> %s", format, target)
 	}
 	info, err := os.Stat(inPath)
@@ -267,6 +272,9 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 		engine, readOnly = "cad-stl", nil
 	} else {
 		args = []string{"--format", format, "--quality", opts.Quality}
+		if c.modelExport {
+			args = append(args, "--model-bodies")
+		}
 		if opts.usesSourceColors() {
 			args = append(args, "--source-colors")
 		}
