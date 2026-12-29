@@ -56,8 +56,10 @@ def box_diag(box):
     return ((hi.X() - lo.X()) ** 2 + (hi.Y() - lo.Y()) ** 2 + (hi.Z() - lo.Z()) ** 2) ** 0.5
 
 
-def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED, reference=None, segments=0):
+def verdict(fd, verdict_name, reason, triangles=0, load_fails=NOT_EVALUATED, reference=None, segments=0, features=None):
     obj = {"stage": "mesh", "verdict": verdict_name, "reason": reason, "triangles": triangles, "load_fails": load_fails}
+    if features is not None:
+        obj["features"] = features
     if segments:
         obj["segments"] = segments
     if reference is not None:
@@ -1371,7 +1373,11 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                 sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
                 verdict(fd, "unreadable", "measure_failed", load_fails=fails)
                 return EXIT_UNREADABLE
-        verdict(fd, "ok", "", triangles, fails)
+        features = None
+        if model and fmt == "step":
+            import cad_holes
+            features = cad_holes.analyse_model(shape)
+        verdict(fd, "ok", "", triangles, fails, features=features)
         return 0
     except MemoryError:
         verdict(fd, "too_complex", "out_of_memory", load_fails=fails)

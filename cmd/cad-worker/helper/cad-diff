@@ -7,6 +7,7 @@ import os
 import sys
 from typing import NamedTuple
 
+import cad_holes
 import numpy as np
 
 from OCP.BRep import BRep_Tool
@@ -448,6 +449,10 @@ def compare(before, after, automatic):
         "common_mm3": kept, "added_mm3": plus, "removed_mm3": minus,
         "net_mm3": plus-minus, "added": add_regions, "removed": remove_regions,
     }
+    report["features"] = cad_holes.analyse(original.solids, revision.solids, rot, offset)
+    # Preserve the existing report budget even for highly fragmented cuts.
+    if len(json.dumps(report, separators=(",", ":"))) > 1 << 20:
+        del report["features"]
     return report, {1: common, 2: added, 3: removed}
 
 
