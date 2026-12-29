@@ -419,7 +419,7 @@ def preview(surfaces, path):
     win.Finalize()
 
 
-def compare(before, after, automatic):
+def compare(before, after, automatic, render=None):
     original, revision = read_step(before), read_step(after)
     a, base = original.material, original.report
     b, new = revision.material, revision.report
@@ -449,19 +449,29 @@ def compare(before, after, automatic):
         "common_mm3": kept, "added_mm3": plus, "removed_mm3": minus,
         "net_mm3": plus-minus, "added": add_regions, "removed": remove_regions,
     }
-    report["features"] = cad_holes.analyse(original.solids, revision.solids, rot, offset)
+    layers = {1: common, 2: added, 3: removed}
+    task = cad_holes.HoleTask(lambda: cad_holes.analyse(original.solids, revision.solids, rot, offset))
+    try:
+        if render is not None:
+            render(layers, report["mesh_origin_mm"])
+        report["features"] = task.result()
+    finally:
+        task.close()
     # Preserve the existing report budget even for highly fragmented cuts.
     if len(json.dumps(report, separators=(",", ":"))) > 1 << 20:
         del report["features"]
-    return report, {1: common, 2: added, 3: removed}
+    return report, layers
 
 
 def main():
     before, after, automatic, mesh, report_path, png = sys.argv[1:]
-    report, layers = compare(before, after, automatic == "auto")
-    surfaces = meshes(layers, report["mesh_origin_mm"])
-    save_mesh(surfaces, mesh)
-    preview(surfaces, png)
+
+    def render(layers, origin):
+        surfaces = meshes(layers, origin)
+        save_mesh(surfaces, mesh)
+        preview(surfaces, png)
+
+    report, _ = compare(before, after, automatic == "auto", render)
     with open(report_path, "x", encoding="utf-8") as out:
         json.dump(report, out, allow_nan=False, separators=(",", ":"))
 

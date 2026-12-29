@@ -65,7 +65,7 @@ from the opening to its flat bottom. Coordinates use the Z-up CAD frame.
 CAD Diff includes the same data in the JSON report. `before` and `holes`
 describe the original and the aligned revision in the same coordinate frame.
 `changes` references the two lists by zero-based index. Nearby movements
-are estimates. Ambiguous matches are listed separately. The result describes
+are estimates. Ambiguous matches appear as unpaired additions and removals. The result describes
 round cylindrical walls bounded by complete circular rims on perpendicular
 planes. Do not use it as a complete machining or thread inventory.
 

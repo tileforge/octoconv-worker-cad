@@ -1,4 +1,9 @@
 """Bounded recognition of straight cylindrical bores in placed STEP solids."""
+import json
+import mmap
+import os
+import signal
+import time
 from collections import defaultdict
 from math import dist, isclose, isfinite, pi, tau
 
@@ -7,7 +12,7 @@ from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools
 from OCP.GProp import GProp_GProps
 from OCP.GeomAbs import GeomAbs_Circle, GeomAbs_Cylinder, GeomAbs_Plane
-from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_REVERSED, TopAbs_SOLID
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_FORWARD, TopAbs_REVERSED, TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 from OCP.TopoDS import TopoDS
 
@@ -133,13 +138,15 @@ def solid_holes(solid, body, remaining):
             raise OverflowError()
         face = TopoDS.Face(item)
         faces.append(face)
-        if face.Orientation() == TopAbs_REVERSED:
-            surface = BRepAdaptor_Surface(face)
-            if surface.GetType() == GeomAbs_Cylinder:
-                cyl = surface.Cylinder()
-                if cyl.Radius() > EPS:
-                    walls[i] = (cyl.Radius(), cyl.Location().Coord(), cyl.Axis().Direction().Coord())
-                    borders[i] = []
+        surface = BRepAdaptor_Surface(face)
+        if surface.GetType() == GeomAbs_Cylinder:
+            cyl = surface.Cylinder()
+            # A reflection reverses the surface frame as well as the face
+            # orientation. The wall normal must point towards the axis.
+            inward = TopAbs_REVERSED if cyl.Position().Direct() else TopAbs_FORWARD
+            if face.Orientation() == inward and cyl.Radius() > EPS:
+                walls[i] = (cyl.Radius(), cyl.Location().Coord(), cyl.Axis().Direction().Coord())
+                borders[i] = []
     if not walls:
         return
     for i, face in enumerate(faces):
@@ -207,7 +214,9 @@ def possible_change(a, b):
     if same_start or same_end:
         fields = [name for name, equal in (("diameter", same_diameter), ("depth", same_depth),
                                              ("type", same_type)) if not equal]
-        if same_type and a["type"] == "blind" and dot(a["axis"], b["axis"]) < 0:
+        tilted = not on_axis(u, v, a["axis"])
+        reversed_blind = same_type and a["type"] == "blind" and dot(a["axis"], b["axis"]) < 0
+        if tilted or reversed_blind or (not fields and not (same_start and same_end)):
             fields.append("direction")
         return (0 if not fields else 1, 0.0), fields
     # A move is only inferred for like-for-like parallel bores close together.
@@ -292,3 +301,78 @@ def analyse(solids, revision=None, rotation=None, offset=None):
         return {"version": 1, "status": "limit"}
     except Exception:
         return {"version": 1, "status": "unavailable"}
+
+
+# Keep the optional native work out of the mandatory export process. The
+# reader inherits the existing Landlock sandbox and a copy-on-write B-rep.
+# Start before the OCCT meshing and VTK thread pools, as in measuring_solids.
+ANALYSIS_SECONDS = 2.0
+MAX_RESULT = 256 << 10
+
+
+class HoleTask:
+    def __init__(self, work):
+        self.pid = None
+        self.buffer = None
+        self.deadline = 0
+        try:
+            budget = ANALYSIS_SECONDS
+            cutoff = os.getenv("CAD_HOLE_CUTOFF_MS")
+            if cutoff is not None:
+                budget = min(budget, int(cutoff)/1000 - time.time())
+            if budget <= 0:
+                return
+            self.deadline = time.monotonic() + budget
+            self.buffer = mmap.mmap(-1, MAX_RESULT+4, flags=mmap.MAP_SHARED)
+            self.pid = os.fork()
+        except (MemoryError, ValueError, OSError):
+            self.close()
+            return
+        if not self.pid:
+            # A Python signal handler alone cannot interrupt a stuck OCCT call.
+            try:
+                signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                signal.setitimer(signal.ITIMER_REAL, budget)
+                raw = json.dumps(work(), separators=(",", ":"), allow_nan=False).encode("ascii")
+                if len(raw) <= MAX_RESULT:
+                    self.buffer.write(len(raw).to_bytes(4, "little") + raw)
+                    os._exit(0)
+            except BaseException:
+                pass
+            os._exit(1)
+
+    def result(self):
+        try:
+            while self.pid:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+                if pid:
+                    self.pid = None
+                    if status == 0:
+                        size = int.from_bytes(self.buffer[:4], "little")
+                        if 0 < size <= MAX_RESULT:
+                            return json.loads(self.buffer[4:4+size])
+                    break
+                left = self.deadline - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(left, 0.005))
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.close()
+        return {"version": 1, "status": "unavailable"}
+
+    def close(self):
+        if self.pid:
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(self.pid, 0)
+            except ChildProcessError:
+                pass
+            self.pid = None
+        if self.buffer is not None:
+            self.buffer.close()
+            self.buffer = None

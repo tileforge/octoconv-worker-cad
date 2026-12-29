@@ -1172,6 +1172,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         sys.stderr.write("cad-mesh: cannot pin xstep.cascade.unit\n")
         return 1
     fails = NOT_EVALUATED
+    holes = None
     try:
         if reader.ReadFile(src) != IFSelect_RetDone:
             verdict(fd, "unreadable", "read_failed", load_fails=fails)
@@ -1226,6 +1227,9 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                 return 0
             shape = sew_closed_iges(shape)
 
+        if model and fmt == "step":
+            import cad_holes
+            holes = cad_holes.HoleTask(lambda: cad_holes.analyse_model(shape))
         workers = step_mesh_workers(shape) if fmt == "step" and mesh_fd is not None else 1
 
         def attempt(level, threads=workers):
@@ -1373,11 +1377,7 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
                 sys.stderr.write("cad-mesh: measure: %s: %s\n" % (exc.__class__.__name__, exc))
                 verdict(fd, "unreadable", "measure_failed", load_fails=fails)
                 return EXIT_UNREADABLE
-        features = None
-        if model and fmt == "step":
-            import cad_holes
-            features = cad_holes.analyse_model(shape)
-        verdict(fd, "ok", "", triangles, fails, features=features)
+        verdict(fd, "ok", "", triangles, fails, features=holes.result() if holes else None)
         return 0
     except MemoryError:
         verdict(fd, "too_complex", "out_of_memory", load_fails=fails)
@@ -1386,6 +1386,9 @@ def run(fmt, src, out, fd, quality, measure, mesh_fd=None, max_triangles=None, s
         sys.stderr.write("cad-mesh: %s: %s\n" % (exc.__class__.__name__, exc))
         verdict(fd, "unreadable", "reader_exception", load_fails=fails)
         return EXIT_UNREADABLE
+    finally:
+        if holes:
+            holes.close()
 
 
 def last_keyword(data):
