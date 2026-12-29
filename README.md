@@ -54,22 +54,34 @@ The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews
 and `operation=convert` for exports.
 
-## Inspect cylindrical holes
+## Inspect holes and edge chamfers
 
 A STEP to GLB export includes `asset.extras.features`. The worker reads the
 analytic surfaces already in memory. A recognized hole has a one-based body
 number, diameter, axial depth, start and end coordinates in millimetres, a
 unit axis, and a type of `through` or `blind`. The axis of a blind hole runs
-from the opening to its flat bottom. Coordinates use the Z-up CAD frame.
+toward its bottom. Coordinates use the Z-up CAD frame.
+
+For a compound hole, `depth_mm` measures the pilot cylinder. The optional
+`profile` lists sections from the pilot outwards on each side. `total_depth_mm`
+includes the counterbore, conical mouth and drill point. Cone angles are
+included angles in degrees. A hole chamfer and a fastener countersink can
+share identical geometry, so both use `countersink`. Straight rectangular
+strips across convex right-angle edges are reported in `chamfers` with
+their corners, length, setbacks and acute angle. Only strips at least twice
+as long as their sloping width qualify. The profile walk is limited to four
+extra sections per end. More deeply nested profiles are omitted.
 
 CAD Diff includes the same data in the JSON report. `before` and `holes`
 describe the original and the aligned revision in the same coordinate frame.
 `changes` references the two lists by zero-based index. Nearby movements
-are estimates. Ambiguous matches appear as unpaired additions and removals. The result describes
-round cylindrical walls bounded by complete circular rims on perpendicular
-planes. Do not use it as a complete machining or thread inventory.
+are estimates. Ambiguous matches appear as unpaired additions and removals.
+`profile_changes` lists matched holes with changed end sections. The separate
+`chamfer_changes` array indexes `before_chamfers` and `chamfers`. Chamfers
+are geometric candidates. Interrupted walls and non-analytic surfaces may
+be omitted. This inventory cannot certify manufacturing intent or threads.
 
-Recognition is optional and bounded to 256 holes per revision. A `limit` or
+Recognition is optional and bounded to 256 holes and 256 edge chamfers per revision. A `limit` or
 `unavailable` status means the inventory is unavailable. Older GLBs and
 files near the size budget may omit the metadata. The existing PNG rendering
 and STEP to STL paths are unchanged.
