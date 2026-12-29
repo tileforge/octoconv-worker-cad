@@ -108,9 +108,21 @@ func glbHeader(parts []*modelPart, format string, stride, mode, size int) ([]byt
 	type obj = map[string]any
 	var nodes, meshes, views, accessors []obj
 	var roots []int
+	materials := []obj{{"doubleSided": true, "pbrMetallicRoughness": obj{"metallicFactor": 0.35, "roughnessFactor": 0.46}}}
 	for i, p := range parts {
 		roots = append(roots, i)
-		nodes = append(nodes, obj{"mesh": i, "name": fmt.Sprintf("Body %d", p.id)})
+		name, material := fmt.Sprintf("Body %d", p.id), 0
+		if format == "cad-diff" {
+			if p.id < 1 || p.id > 3 {
+				return nil, ErrCADEmptyResult
+			}
+			name = [...]string{"", "common", "added", "removed"}[p.id]
+			if p.id == 1 && len(parts) > 1 {
+				material = len(materials)
+				materials = append(materials, obj{"doubleSided": true, "alphaMode": "BLEND", "pbrMetallicRoughness": obj{"baseColorFactor": []float64{1, 1, 1, 0.32}, "metallicFactor": 0, "roughnessFactor": 0.8}})
+			}
+		}
+		nodes = append(nodes, obj{"mesh": i, "name": name})
 		views = append(views, obj{"buffer": 0, "byteOffset": p.start, "byteLength": p.count * stride, "byteStride": stride, "target": 34962})
 		attributes := obj{"POSITION": len(accessors)}
 		accessors = append(accessors, obj{"bufferView": i, "componentType": 5126, "count": p.count, "type": "VEC3", "min": p.low, "max": p.high})
@@ -118,12 +130,12 @@ func glbHeader(parts []*modelPart, format string, stride, mode, size int) ([]byt
 			attributes["COLOR_0"] = len(accessors)
 			accessors = append(accessors, obj{"bufferView": i, "byteOffset": 12, "componentType": 5121, "normalized": true, "count": p.count, "type": "VEC4"})
 		}
-		meshes = append(meshes, obj{"primitives": []obj{{"attributes": attributes, "mode": mode, "material": 0}}})
+		meshes = append(meshes, obj{"primitives": []obj{{"attributes": attributes, "mode": mode, "material": material}}})
 	}
 	raw, err := json.Marshal(obj{
 		"asset": obj{"version": "2.0", "generator": "OctoConv", "extras": obj{"source": format, "stlAssumeMM": format == "stl"}},
 		"scene": 0, "scenes": []obj{{"nodes": roots}}, "nodes": nodes, "meshes": meshes,
-		"materials": []obj{{"doubleSided": true, "pbrMetallicRoughness": obj{"metallicFactor": 0.35, "roughnessFactor": 0.46}}},
+		"materials": materials,
 		"buffers":   []obj{{"byteLength": size}}, "bufferViews": views, "accessors": accessors,
 	})
 	for len(raw)%4 != 0 {

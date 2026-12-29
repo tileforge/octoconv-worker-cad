@@ -111,7 +111,7 @@ func (c CADConverter) cadStage(jobDir string, readOnly, engines []string) (engin
 		return engineExec{}, err
 	}
 	env := engineEnv(jobDir)
-	if len(engines) == 1 && engines[0] == "cad-render" {
+	if len(engines) == 1 && (engines[0] == "cad-render" || engines[0] == "cad-diff") {
 		env = append(env, cadRenderThreads(min(runtime.NumCPU(), runtime.GOMAXPROCS(0)))...)
 	} else {
 		env = append(env, "LP_NUM_THREADS=2")
