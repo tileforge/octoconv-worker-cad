@@ -318,6 +318,9 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 		deadline, _ := stageCtx.Deadline()
 		x.env = append(x.env, "CAD_WIRE_CUTOFF="+strconv.FormatInt(deadline.Add(-30*time.Second).Unix(), 10))
 	}
+	if format == "step" && c.modelExport {
+		x.withHoleDeadline(stageCtx)
+	}
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, engine, args...)
 	v, stageErr := classifyCADStage(cadStageMesh, ctx, stageCtx, timeout, out, cpu, err)
 	// Only the helper's deliberate incomplete exit is retryable. In
@@ -331,6 +334,7 @@ func (c CADConverter) previewMeshStage(ctx context.Context, jobDir, format, inPa
 }
 
 type cadVerdict struct {
+	Features       json.RawMessage   `json:"features,omitempty"`
 	StepReference  *cadStepReference `json:"step_reference,omitempty"`
 	StepBodies     []cadStepBody     `json:"step_bodies,omitempty"`
 	retryReference *cadStepReference

@@ -54,6 +54,26 @@ The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews
 and `operation=convert` for exports.
 
+## Inspect cylindrical holes
+
+A STEP to GLB export includes `asset.extras.features`. The worker reads the
+analytic surfaces already in memory. A recognized hole has a one-based body
+number, diameter, axial depth, start and end coordinates in millimetres, a
+unit axis, and a type of `through` or `blind`. The axis of a blind hole runs
+from the opening to its flat bottom. Coordinates use the Z-up CAD frame.
+
+CAD Diff includes the same data in the JSON report. `before` and `holes`
+describe the original and the aligned revision in the same coordinate frame.
+`changes` references the two lists by zero-based index. Nearby movements
+are estimates. Ambiguous matches appear as unpaired additions and removals. The result describes
+round cylindrical walls bounded by complete circular rims on perpendicular
+planes. Do not use it as a complete machining or thread inventory.
+
+Recognition is optional and bounded to 256 holes per revision. A `limit` or
+`unavailable` status means the inventory is unavailable. Older GLBs and
+files near the size budget may omit the metadata. The existing PNG rendering
+and STEP to STL paths are unchanged.
+
 ## Compare STEP revisions
 
 Enable the optional `cad-diff` profile. Send two STEP or STP files in order, original

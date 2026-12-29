@@ -3,6 +3,7 @@ package convert
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -49,10 +50,14 @@ func (c CADConverter) exportModel(ctx context.Context, format, input, output str
 	if err != nil {
 		return err
 	}
+	if format == "step" {
+		model.features = v.Features
+	}
 	return model.writeGLB(ctx, output, format)
 }
 
 type modelMesh struct {
+	features json.RawMessage
 	originMM [3]float64 // shared local origin in source space for comparisons
 	xyz      []byte     // Z-up XYZ in millimetres, converted to Y-up metres on export.
 	styles   []byte     // sRGB + presence per triangle

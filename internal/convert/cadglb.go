@@ -89,7 +89,10 @@ func (m modelMesh) writeGLB(ctx context.Context, path, format string) error {
 	if m.vertices == 2 {
 		mode = 1
 	}
-	header, err := glbHeader(parts, format, stride, mode, size, m.originMM)
+	header, err := glbHeader(parts, format, stride, mode, size, m.originMM, m.features)
+	if err == nil && len(m.features) > 0 && (28+len(header)+size > maxModelBytes || len(header) > 4<<20) {
+		header, err = glbHeader(parts, format, stride, mode, size, m.originMM, nil)
+	}
 	if err != nil {
 		return err
 	}
@@ -104,7 +107,7 @@ func linearByte(s byte) byte {
 	return byte(math.Round(math.Pow((c+0.055)/1.055, 2.4) * 255))
 }
 
-func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin [3]float64) ([]byte, error) {
+func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin [3]float64, features json.RawMessage) ([]byte, error) {
 	type obj = map[string]any
 	var nodes, meshes, views, accessors []obj
 	var roots []int
@@ -136,8 +139,13 @@ func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin
 		}
 		meshes = append(meshes, obj{"primitives": []obj{{"attributes": attributes, "mode": mode, "material": material}}})
 	}
+	extras := obj{"source": format, "stlAssumeMM": format == "stl"}
+	if len(features) > 0 && len(features) <= 256<<10 {
+		extras["features"] = features
+		extras["mesh_origin_mm"] = origin
+	}
 	raw, err := json.Marshal(obj{
-		"asset": obj{"version": "2.0", "generator": "OctoConv", "extras": obj{"source": format, "stlAssumeMM": format == "stl"}},
+		"asset": obj{"version": "2.0", "generator": "OctoConv", "extras": extras},
 		"scene": 0, "scenes": []obj{{"nodes": roots}}, "nodes": nodes, "meshes": meshes,
 		"materials": materials,
 		"buffers":   []obj{{"byteLength": size}}, "bufferViews": views, "accessors": accessors,
