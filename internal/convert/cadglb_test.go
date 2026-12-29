@@ -67,3 +67,29 @@ func TestGLBRefusesMalformedGeometry(t *testing.T) {
 		t.Fatal("accepted truncated body data")
 	}
 }
+
+func TestComparisonUsesSharedWorldTranslation(t *testing.T) {
+	t.Parallel()
+	raw, err := glbHeader([]*modelPart{{id: 1, count: 3}, {id: 3, count: 3}}, "cad-diff", 16, 4, 96, [3]float64{100000000.5, 2000, -3000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Nodes []struct {
+			Name        string
+			Translation [3]float64
+		}
+		Materials []struct{ AlphaMode string }
+	}
+	if err = json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Nodes) != 2 || doc.Nodes[0].Name != "common" || doc.Nodes[1].Name != "removed" || len(doc.Materials) != 2 || doc.Materials[1].AlphaMode != "BLEND" {
+		t.Fatal("layer metadata")
+	}
+	for _, n := range doc.Nodes {
+		if n.Translation != [3]float64{100000.0005, -3, -2} {
+			t.Fatal(n.Translation)
+		}
+	}
+}

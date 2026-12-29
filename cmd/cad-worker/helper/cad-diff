@@ -1,0 +1,379 @@
+#!/opt/venv/bin/python -IB
+"""Compare isolated B-rep solids. Mesh only the validated boolean results."""
+import itertools
+import json
+import math
+import os
+import sys
+
+import numpy as np
+
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+from OCP.BRepBndLib import BRepBndLib
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+from OCP.BRepCheck import BRepCheck_Analyzer
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepMesh import BRepMesh_IncrementalMesh
+from OCP.Bnd import Bnd_Box
+from OCP.GProp import GProp_GProps
+from OCP.GeomAbs import GeomAbs_Cylinder, GeomAbs_Plane
+from OCP.IFSelect import IFSelect_RetDone
+from OCP.Interface import Interface_Static
+from OCP.RWMesh import RWMesh_FaceIterator
+from OCP.STEPControl import STEPControl_Reader
+from OCP.TopAbs import TopAbs_SOLID, TopAbs_SHELL, TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX
+from OCP.TopExp import TopExp_Explorer
+from OCP.collections import List_TopoDS_Shape
+from OCP.TopoDS import TopoDS
+from OCP.gp import gp_Trsf
+
+MAX_FACES = 25000
+MAX_TRIANGLES = 1200000
+MAX_REGIONS = 512
+COLORS = {1: (154, 173, 187), 2: (5, 176, 121), 3: (239, 72, 66)}
+
+
+class UnsupportedPart(ValueError):
+    """The input is not a single closed solid."""
+
+
+def parts(shape, kind):
+    explorer = TopExp_Explorer(shape, kind)
+    while explorer.More():
+        yield explorer.Current()
+        explorer.Next()
+
+
+def bounds(shape):
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape, box, False, False)
+    if box.IsVoid() or box.IsOpen():
+        raise ValueError("empty bounds")
+    result = np.array([box.CornerMin().Coord(), box.CornerMax().Coord()])
+    if not np.all(np.isfinite(result)) or np.max(np.abs(result)) > 1e9:
+        raise ValueError("invalid bounds")
+    return result
+
+
+def validate(shape):
+    if any(i >= MAX_FACES for i, _ in enumerate(parts(shape, TopAbs_FACE))):
+        raise OverflowError()
+    for shell in parts(shape, TopAbs_SHELL):
+        if not BRep_Tool.IsClosed_s(shell):
+            raise ValueError("open shell")
+    if not BRepCheck_Analyzer(shape).IsValid():
+        raise ValueError("invalid solid")
+
+
+def volume(solid):
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(solid, props, 1e-8, True)
+    v = props.Mass()
+    if not math.isfinite(v) or v <= 0:
+        raise ValueError("invalid mass")
+    return v
+
+
+def read_step(filename):
+    reader = STEPControl_Reader()
+    if not Interface_Static.SetCVal_s("xstep.cascade.unit", "MM"):
+        raise RuntimeError("unit configuration")
+    if reader.ReadFile(filename) != IFSelect_RetDone:
+        raise ValueError("STEP read failed")
+    checks = reader.WS().ModelCheckList(False)
+    checks.Start()
+    while checks.More():
+        if checks.Value().NbFails():
+            raise ValueError("STEP load failed")
+        checks.Next()
+    roots = reader.NbRootsForTransfer()
+    if not roots or reader.TransferRoots() != roots:
+        raise ValueError("partial STEP import")
+    shape = reader.OneShape()
+    if shape.IsNull():
+        raise ValueError("no shape")
+    for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX):
+        if TopExp_Explorer(shape, kind, TopAbs_SOLID).More():
+            raise UnsupportedPart("loose geometry")
+    solids = list(itertools.islice(parts(shape, TopAbs_SOLID), 2))
+    if len(solids) != 1:
+        raise UnsupportedPart("expected one solid")
+    solid = solids[0]
+    try:
+        validate(solid)
+    except ValueError as exc:
+        raise UnsupportedPart(str(exc)) from exc
+    return solid
+
+
+def frame_and_points(shape):
+    """Use dominant planes, not inertia axes that drift when a hole moves."""
+    features = []
+    axes = []
+    for item in parts(shape, TopAbs_FACE):
+        face = TopoDS.Face(item)
+        surf = BRepAdaptor_Surface(face)
+        props = GProp_GProps()
+        BRepGProp.SurfaceProperties_s(face, props)
+        features.append((props.Mass(), props.CentreOfMass().Coord()))
+        if surf.GetType() == GeomAbs_Plane:
+            axis = surf.Plane().Axis().Direction().Coord()
+        elif surf.GetType() == GeomAbs_Cylinder:
+            axis = surf.Cylinder().Axis().Direction().Coord()
+        else:
+            continue
+        axes.append((props.Mass(), axis))
+    props = GProp_GProps()
+    BRepGProp.VolumeProperties_s(shape, props)
+    inertia = props.MatrixOfInertia()
+    matrix = [[inertia.Value(i, k) for k in range(1, 4)] for i in range(1, 4)]
+    fallback = np.linalg.eigh(matrix)[1].T
+    vectors = [np.array(a) for _, a in sorted(axes, reverse=True)] + list(fallback)
+    z = vectors[0]
+    x = next(v for v in vectors if abs(np.dot(z, v)) < 0.99999)
+    y = np.cross(z, x)
+    y /= np.linalg.norm(y)
+    frame = np.column_stack([np.cross(y, z), y, z])
+    points = [p for _, p in sorted(features, reverse=True)[:192]]
+    vertices = set()
+    for vertex in parts(shape, TopAbs_VERTEX):
+        vertices.add(BRep_Tool.Pnt_s(TopoDS.Vertex(vertex)).Coord())
+        if len(vertices) >= 192:
+            break
+    points.extend(sorted(vertices))
+    return frame, np.asarray(points)
+
+
+def oriented_center(shape, frame):
+    local = transformed(shape, frame.T, np.zeros(3))
+    return frame @ bounds(local).mean(axis=0)
+
+
+def transformed(shape, rotation, offset):
+    transform = gp_Trsf()
+    transform.SetValues(*np.column_stack((rotation, offset)).ravel().tolist())
+    return BRepBuilderAPI_Transform(shape, transform, True).Shape()
+
+
+def align(original, revision):
+    """Evaluate all proper signed permutations. No scaling or reflection."""
+    fa, a = frame_and_points(original)
+    fb, b = frame_and_points(revision)
+    ca = oriented_center(original, fa)
+    cb = oriented_center(revision, fb)
+    best = None
+    for perm in itertools.permutations(range(3)):
+        for signs in itertools.product((-1, 1), repeat=3):
+            rot = (fa[:, perm] * signs) @ fb.T
+            if np.linalg.det(rot) < 0:
+                continue
+            offset = ca - rot @ cb
+            moved = b @ rot.T + offset
+            d2 = np.sum((a[:, None, :] - moved[None, :, :])**2, axis=2)
+            score = d2.min(axis=0).mean() + d2.min(axis=1).mean()
+            rank = (round(float(score), 10), -round(float(np.trace(rot)), 10))
+            if best is None or rank < best[0]:
+                best = (rank, rot, offset)
+    return best[1], best[2]
+
+
+def boolean(op, a, b):
+    args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
+    args.Append(a)
+    tools.Append(b)
+    builder = op()
+    builder.SetArguments(args)
+    builder.SetTools(tools)
+    builder.SetNonDestructive(True)
+    builder.SetRunParallel(False)
+    builder.Build()
+    if not builder.IsDone() or builder.Shape().IsNull():
+        raise RuntimeError("boolean failed")
+    shape = builder.Shape()
+    validate(shape)
+    solids = list(itertools.islice(parts(shape, TopAbs_SOLID), MAX_REGIONS + 1))
+    if len(solids) > MAX_REGIONS:
+        raise OverflowError()
+    return solids
+
+
+def region(solid):
+    return {"volume_mm3": volume(solid), "bounds_mm": bounds(solid).tolist()}
+
+
+def triangulate(solid, limit, origin):
+    diag = np.linalg.norm(np.diff(bounds(solid), axis=0))
+    mesh = BRepMesh_IncrementalMesh(solid, min(0.2, max(1e-5, diag * 0.00018)), False, 0.20, False)
+    if not mesh.IsDone():
+        raise RuntimeError("mesh error")
+    faces = RWMesh_FaceIterator(solid)
+    while faces.More():
+        n = faces.NbTriangles()
+        if n <= 0 or n > limit or faces.NbNodes() > 3 * limit:
+            raise OverflowError()
+        nodes = np.fromiter(
+            (faces.NodeTransformed(i).Coord() for i in range(faces.NodeLower(), faces.NodeUpper()+1)),
+            dtype=(np.float64, 3), count=faces.NbNodes())
+        # Remove the shared offset before the GLB/VTK float32 conversion.
+        nodes = (nodes - origin).astype(np.float32)
+        indices = np.fromiter(
+            (faces.TriangleOriented(i).Get() for i in range(faces.ElemLower(), faces.ElemUpper()+1)),
+            dtype=(np.int32, 3), count=n)
+        indices -= faces.NodeLower()
+        if indices.min() < 0 or indices.max() >= len(nodes) or not np.isfinite(nodes).all():
+            raise ValueError("invalid triangulation")
+        yield nodes[indices]
+        limit -= n
+        faces.Next()
+
+
+def meshes(layers, origin):
+    surfaces = {}
+    left = MAX_TRIANGLES
+    for key, solids in layers.items():
+        blocks = []
+        for solid in solids:
+            for triangles in triangulate(solid, left, origin):
+                blocks.append(triangles)
+                left -= len(triangles)
+        if blocks:
+            surfaces[key] = np.concatenate(blocks)
+    if not surfaces:
+        raise ValueError("empty mesh")
+    return surfaces
+
+
+def save_mesh(surfaces, path):
+    with os.fdopen(int(path), "wb") as out:
+        for triangles in surfaces.values():
+            out.write(triangles.astype("<f4", copy=False).tobytes())
+        for key, triangles in surfaces.items():
+            out.write(bytes((*COLORS[key], 255)) * len(triangles))
+        for key, triangles in surfaces.items():
+            out.write(key.to_bytes(4, "little") * len(triangles))
+
+
+def preview(surfaces, path):
+    from vtkmodules.util.numpy_support import numpy_to_vtk
+    from vtkmodules.vtkCommonCore import vtkObject, vtkPoints
+    from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+    from vtkmodules.vtkRenderingCore import vtkActor, vtkPolyDataMapper, vtkRenderer, vtkWindowToImageFilter
+    from vtkmodules.vtkRenderingOpenGL2 import vtkOSOpenGLRenderWindow
+    from vtkmodules.vtkIOImage import vtkPNGWriter
+
+    vtkObject.GlobalWarningDisplayOff()
+    win = vtkOSOpenGLRenderWindow()
+    win.SetOffScreenRendering(1)
+    win.SetMultiSamples(4)
+    win.SetSize(1440, 1440)
+    renderer = vtkRenderer()
+    renderer.SetBackground(1, 1, 1)
+    win.AddRenderer(renderer)
+    low, high = np.full(3, np.inf), np.full(3, -np.inf)
+    for key, triangles in surfaces.items():
+        verts = triangles.reshape(-1, 3)
+        low = np.minimum(low, verts.min(axis=0))
+        high = np.maximum(high, verts.max(axis=0))
+        points = vtkPoints()
+        points.SetData(numpy_to_vtk(verts, deep=True))
+        cells = vtkCellArray()
+        cells.SetData(3, numpy_to_vtk(np.arange(len(verts), dtype=np.int32), deep=True))
+        poly = vtkPolyData()
+        poly.SetPoints(points)
+        poly.SetPolys(cells)
+        mapper = vtkPolyDataMapper()
+        mapper.SetInputData(poly)
+        actor = vtkActor()
+        actor.SetMapper(mapper)
+        prop = actor.GetProperty()
+        prop.SetColor(*(c/255 for c in COLORS[key]))
+        prop.SetAmbient(0.42)
+        prop.SetDiffuse(0.58)
+        if key == 1 and len(surfaces) > 1:
+            prop.SetOpacity(0.36)
+        renderer.AddActor(actor)
+    center = (low + high)/2
+    normal = np.array([1., -1.35, 1.75])
+    normal /= np.linalg.norm(normal)
+    right = np.cross([0, 0, 1], normal)
+    right /= np.linalg.norm(right)
+    up = np.cross(normal, right)
+    scale = 0
+    for mesh in surfaces.values():
+        projected = (mesh.reshape(-1, 3) - center) @ np.column_stack((right, up))
+        scale = max(scale, np.abs(projected).max())
+    if not scale > 0:
+        raise ValueError("empty view")
+    cam = renderer.GetActiveCamera()
+    cam.ParallelProjectionOn()
+    cam.SetFocalPoint(*center)
+    cam.SetPosition(*(center+normal*np.linalg.norm(high-low)*4))
+    cam.SetViewUp(*up)
+    cam.SetParallelScale(scale*1.115)
+    renderer.ResetCameraClippingRange()
+    win.Render()
+    grab = vtkWindowToImageFilter()
+    grab.SetInput(win)
+    grab.ReadFrontBufferOff()
+    grab.ShouldRerenderOff()
+    grab.Update()
+    writer = vtkPNGWriter()
+    writer.SetInputData(grab.GetOutput())
+    writer.SetFileName(path)
+    writer.Write()
+    win.Finalize()
+
+
+def compare(before, after, automatic):
+    a, b = read_step(before), read_step(after)
+    base, new = region(a), region(b)
+    rot, offset = np.eye(3), np.zeros(3)
+    if automatic:
+        rot, offset = align(a, b)
+        b = transformed(b, rot, offset)
+    common = boolean(BRepAlgoAPI_Common, a, b)
+    added = boolean(BRepAlgoAPI_Cut, b, a)
+    removed = boolean(BRepAlgoAPI_Cut, a, b)
+    add_regions, remove_regions = [region(s) for s in added], [region(s) for s in removed]
+    kept = sum(volume(s) for s in common)
+    plus = sum(r["volume_mm3"] for r in add_regions)
+    minus = sum(r["volume_mm3"] for r in remove_regions)
+    for actual, expected in ((kept + minus, base["volume_mm3"]), (kept + plus, new["volume_mm3"])):
+        if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
+            raise RuntimeError("volume balance failed")
+    aligned = bounds(b)
+    lo = np.minimum(base["bounds_mm"][0], aligned[0])
+    hi = np.maximum(base["bounds_mm"][1], aligned[1])
+    report = {
+        "mesh_origin_mm": ((lo + hi) / 2).tolist(),
+        "schema_version": 1, "changed": bool(added or removed),
+        "alignment": "auto" if automatic else "original",
+        "after_to_before": np.column_stack((rot, offset)).tolist(),
+        "before": base, "after": new, "aligned_after_bounds_mm": aligned.tolist(),
+        "common_mm3": kept, "added_mm3": plus, "removed_mm3": minus,
+        "net_mm3": plus-minus, "added": add_regions, "removed": remove_regions,
+    }
+    return report, {1: common, 2: added, 3: removed}
+
+
+def main():
+    before, after, automatic, mesh, report_path, png = sys.argv[1:]
+    report, layers = compare(before, after, automatic == "auto")
+    surfaces = meshes(layers, report["mesh_origin_mm"])
+    save_mesh(surfaces, mesh)
+    preview(surfaces, png)
+    with open(report_path, "x", encoding="utf-8") as out:
+        json.dump(report, out, allow_nan=False, separators=(",", ":"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except OverflowError:
+        sys.exit(3)
+    except UnsupportedPart:
+        sys.exit(4)
+    except ValueError:
+        sys.exit(2)

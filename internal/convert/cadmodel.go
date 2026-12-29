@@ -53,10 +53,11 @@ func (c CADConverter) exportModel(ctx context.Context, format, input, output str
 }
 
 type modelMesh struct {
-	xyz      []byte // Z-up XYZ in millimetres, converted to Y-up metres on export.
-	styles   []byte // sRGB + presence per triangle
-	bodies   []byte // little endian uint32 per triangle
-	vertices int    // 3 for triangles, 2 for wire segments
+	originMM [3]float64 // shared local origin in source space for comparisons
+	xyz      []byte     // Z-up XYZ in millimetres, converted to Y-up metres on export.
+	styles   []byte     // sRGB + presence per triangle
+	bodies   []byte     // little endian uint32 per triangle
+	vertices int        // 3 for triangles, 2 for wire segments
 }
 
 func readModelMesh(ctx context.Context, mesh *os.File, v cadVerdict, format string) (modelMesh, error) {

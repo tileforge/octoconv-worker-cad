@@ -67,7 +67,7 @@ func cadEngineCode(err error) string {
 		errors.Is(err, convert.ErrCADRenderTimeout), errors.Is(err, convert.ErrCADDXFTimeout),
 		errors.Is(err, convert.ErrCADDWGTimeout), errors.Is(err, convert.ErrCADRsvgTimeout):
 		return "cad_too_complex"
-	case errors.Is(err, convert.ErrCADUnreadable):
+	case errors.Is(err, convert.ErrCADUnreadable), errors.Is(err, convert.ErrCADCompareSolid):
 		return "cad_unreadable"
 	case errors.Is(err, convert.ErrCADNothingDrawable), errors.Is(err, convert.ErrCADEmptyResult),
 		errors.Is(err, convert.ErrCADRenderRejected), errors.Is(err, convert.ErrCADPDFRejected):
@@ -134,6 +134,9 @@ func manifestOperation(manifest []byte) (string, error) {
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
+	if capability.ID == compareCapability && capability.Version == 1 && legacy.Operation == compareOperation {
+		return legacy.Operation, nil
+	}
 	if legacy.Operation != convert.OperationConvert && legacy.Operation != convert.OperationRender {
 		return "", errors.New("cad protocol manifest")
 	}
@@ -196,6 +199,7 @@ func loadProtocolDial() (protocolDial, error) {
 }
 
 type protocolClient struct {
+	diff         *convert.CADConverter
 	previews     *convert.STEPPreviewCache
 	core         *url.URL
 	coreHTTP     *http.Client
@@ -674,20 +678,17 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 	if asgn.AttemptID == "" || asgn.AttemptToken == "" {
 		return errors.New("assignment")
 	}
-	primary, measurements, ok := assignmentOutputs(asgn.Outputs)
-	if !oneLink(asgn.Inputs, "source") || !ok {
+	outputs, ok := asgn.validatedOutputs(c.operation)
+	if !ok {
 		return c.fail(ctx, asgn, "engine_error", "assignment")
 	}
-	if measurements != nil && c.operation != convert.OperationRender {
-		return c.fail(ctx, asgn, "engine_error", "assignment")
-	}
-	in := asgn.Inputs[0]
-	out := primary
-	if _, err := requireHTTPS(in.Href); err != nil {
-		return err
-	}
-	if _, err := requireHTTPS(out.Href); err != nil {
-		return err
+	in, out := asgn.Inputs[0], outputs[0]
+	for _, links := range [][]fileLinkJSON{asgn.Inputs, outputs} {
+		for _, link := range links {
+			if _, err := requireHTTPS(link.Href); err != nil {
+				return err
+			}
+		}
 	}
 	deadline, err := time.Parse(time.RFC3339Nano, asgn.AttemptDeadline)
 	if err != nil {
@@ -760,7 +761,14 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		previews.work = workerpreview.New(asgn.Extensions["preview"])
 		defer previews.cleanup()
 	}
-	produced, measured, err := c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, &previews)
+	var bodies [][]byte
+	if c.operation == compareOperation {
+		bodies, err = c.compare(engineCtx, asgn, src, opts["align"] == true)
+	} else {
+		var produced, measured []byte
+		produced, measured, err = c.convert(engineCtx, in.Format, out.Format, src, asgn.Limits.MaxOutputBytes, opts, asgn.stepCacheScope(), sink, &previews)
+		bodies = [][]byte{produced, measured}
+	}
 	if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 		return stopErr
 	}
@@ -782,21 +790,12 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		}
 		return c.fail(ctx, asgn, cadEngineCode(err), safeMessage(err))
 	}
-	if measurements != nil && len(measured) == 0 {
-		return c.fail(ctx, asgn, "engine_error", "assignment")
-	}
-	if err := c.putFile(attemptCtx, out.Href, produced, convert.MIMEType(out.Format)); err != nil {
-		if done, stopErr := c.alreadyStopped(ctx, &flag); done {
-			return stopErr
+	artifacts := make([]artifactJSON, 0, len(outputs))
+	for i, link := range outputs {
+		if len(bodies[i]) == 0 {
+			return c.fail(ctx, asgn, "engine_error", "assignment")
 		}
-		if errors.Is(err, errOriginRejected) {
-			return errOriginRejected
-		}
-		return c.fail(ctx, asgn, cadEngineCode(err), safeMessage(err))
-	}
-	artifacts := []artifactJSON{artifactFor("primary", out.Ordinal, out.Format, produced)}
-	if measurements != nil {
-		if err := c.putFile(attemptCtx, measurements.Href, measured, convert.MIMEType(measurements.Format)); err != nil {
+		if err := c.putFile(attemptCtx, link.Href, bodies[i], convert.MIMEType(link.Format)); err != nil {
 			if done, stopErr := c.alreadyStopped(ctx, &flag); done {
 				return stopErr
 			}
@@ -805,7 +804,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 			}
 			return c.fail(ctx, asgn, cadEngineCode(err), safeMessage(err))
 		}
-		artifacts = append(artifacts, artifactFor("measurements", measurements.Ordinal, measurements.Format, measured))
+		artifacts = append(artifacts, artifactFor(link.Role, link.Ordinal, link.Format, bodies[i]))
 	}
 	flag.mu.Lock()
 	previewLease := flag.previewLease
@@ -879,6 +878,9 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 }
 
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
+	if operation == compareOperation {
+		return compareOptions(a.Parameters)
+	}
 	// Earlier model manifests and the drawing and conversion workers consume no parameters.
 	if operation != convert.OperationRender || a.CapabilityID != "octoconv.render.cad" || a.CapabilityVersion == 1 {
 		return nil, nil
@@ -1244,13 +1246,23 @@ type failJSON struct {
 	Message         string `json:"message"`
 }
 
+func protocolFailureCode(operation, code string) string {
+	switch code {
+	case "timeout", "engine_error", "invalid_options":
+		return code
+	case "cad_unreadable", "cad_too_complex", "cad_empty_result", "input_too_large":
+		if operation == compareOperation {
+			return code
+		}
+	}
+	return "engine_error"
+}
+
 func (c *protocolClient) fail(ctx context.Context, asgn assignmentJSON, code, message string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if code != "timeout" && code != "engine_error" && code != "invalid_options" {
-		code = "engine_error"
-	}
+	code = protocolFailureCode(c.operation, code)
 	if message == "" {
 		message = "conversion failed"
 	}

@@ -75,6 +75,7 @@ func main() {
 	}
 
 	if stack == "model" {
+		client.diff = &conv
 		convert.Default.Replace(conv)
 		convert.Default.Replace(convert.CADRenderConverter{CADConverter: conv})
 	} else {

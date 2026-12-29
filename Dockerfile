@@ -30,6 +30,7 @@ COPY --from=venv /opt/venv /opt/venv
 COPY --from=stl --chmod=0755 /src/cmd/cad-stl/target/release/cad-stl /usr/local/bin/cad-stl
 COPY cmd/cad-worker/helper/cad-mesh /usr/local/bin/cad-mesh
 COPY cmd/cad-worker/helper/cad-guard /usr/local/bin/cad-guard
+COPY --chmod=0755 cmd/cad-worker/helper/cad-diff /usr/local/bin/cad-diff
 COPY cmd/cad-worker/helper/cad-render /usr/local/bin/cad-render
 RUN chmod 0755 /usr/local/bin/cad-mesh /usr/local/bin/cad-guard /usr/local/bin/cad-render
 RUN /opt/venv/bin/python -I -B -c "import OCP.STEPControl, OCP.IGESControl, OCP.BRepMesh, OCP.StlAPI, OCP.BRepBndLib, OCP.Interface, OCP.IMeshData, OCP.BRep, OCP.TopLoc, OCP.TopoDS, vtkmodules.vtkCommonCore, vtkmodules.vtkFiltersCore, vtkmodules.vtkIOGeometry, vtkmodules.vtkIOImage, vtkmodules.vtkRenderingCore, vtkmodules.vtkRenderingOpenGL2"

@@ -21,12 +21,13 @@ docker build -f Dockerfile.drawing -t octoconv-cad-worker:drawing .
 |---|---|---:|---|
 | [Model](../Dockerfile) | `octoconv.render.cad` | 3 | [3D previews](../schema/manifest-cad-render.json) |
 | Model | `octoconv.convert.cad` | 2 | [STL and GLB export](../schema/manifest-cad-convert.json) |
+| Model | `octoconv.compare.cad` | 1 | [STEP revision comparison](../schema/manifest-cad-diff.json) |
 | [Drawing](../Dockerfile.drawing) | `octoconv.render.caddraw` | 1 | [2D previews](../schema/manifest-caddraw-render.json) |
 | Drawing | `octoconv.convert.caddraw` | 1 | [Drawing export](../schema/manifest-caddraw-convert.json) |
 
 Register a separate worker identity for each capability and approve its exact
-manifest on the core. All four use `cad` as their legacy engine. Only the
-model render capability accepts nonempty `opts` in these manifests.
+manifest on the core. All five use `cad` as their legacy engine. Model rendering and STEP comparison accept options.
+Use an independent worker identity for the optional `cad-diff` profile.
 
 - **Model** uses Open CASCADE via OCP for STEP and IGES, the Rust `cad-stl`
   helper for STL and VTK for previews. An [optional image](step-fallback.md)

@@ -54,6 +54,26 @@ The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews
 and `operation=convert` for exports.
 
+## Compare STEP revisions
+
+Enable the optional `cad-diff` profile. Send two STEP or STP files in order, original
+first. Each file must contain a single closed solid. The model uses grey for
+common material, green for additions and red for removals.
+
+```sh
+curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=compare -F target=glb \
+  -F file=@original.step -F file=@revision.stp "$OCTOCONV_URL/v1/jobs"
+```
+
+The GLB, PNG and JSON report come from one comparison. The report contains
+volumes in mm³, individual changed regions with bounds in mm and the 3×4
+transform from revision to original coordinates. `mesh_origin_mm` records
+the shared origin used to preserve small details far from zero. Each GLB
+node restores that offset in Y-up metres. By default the transform is
+the identity. Add `-F 'opts={"align":true}'` to estimate a rigid transform.
+Symmetric parts can have multiple plausible orientations. Check the matrix
+before relying on alignment for inspection.
+
 ## Setup
 
 For a local preview you need **Go 1.27.3+** and **Docker** with a Linux host
