@@ -67,7 +67,7 @@ func cadEngineCode(err error) string {
 		errors.Is(err, convert.ErrCADRenderTimeout), errors.Is(err, convert.ErrCADDXFTimeout),
 		errors.Is(err, convert.ErrCADDWGTimeout), errors.Is(err, convert.ErrCADRsvgTimeout):
 		return "cad_too_complex"
-	case errors.Is(err, convert.ErrCADUnreadable):
+	case errors.Is(err, convert.ErrCADUnreadable), errors.Is(err, convert.ErrCADCompareSolid):
 		return "cad_unreadable"
 	case errors.Is(err, convert.ErrCADNothingDrawable), errors.Is(err, convert.ErrCADEmptyResult),
 		errors.Is(err, convert.ErrCADRenderRejected), errors.Is(err, convert.ErrCADPDFRejected):
@@ -1246,13 +1246,23 @@ type failJSON struct {
 	Message         string `json:"message"`
 }
 
+func protocolFailureCode(operation, code string) string {
+	switch code {
+	case "timeout", "engine_error", "invalid_options":
+		return code
+	case "cad_unreadable", "cad_too_complex", "cad_empty_result", "input_too_large":
+		if operation == compareOperation {
+			return code
+		}
+	}
+	return "engine_error"
+}
+
 func (c *protocolClient) fail(ctx context.Context, asgn assignmentJSON, code, message string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if code != "timeout" && code != "engine_error" && code != "invalid_options" {
-		code = "engine_error"
-	}
+	code = protocolFailureCode(c.operation, code)
 	if message == "" {
 		message = "conversion failed"
 	}

@@ -3,7 +3,17 @@ package main
 import (
 	"os"
 	"testing"
+
+	"github.com/tileforge/octoconv-worker-cad/internal/convert"
 )
+
+func TestCompareFailureCode(t *testing.T) {
+	t.Parallel()
+	code := cadEngineCode(convert.ErrCADCompareSolid)
+	if protocolFailureCode(compareOperation, code) != "cad_unreadable" || protocolFailureCode(convert.OperationConvert, code) != "engine_error" || protocolFailureCode(compareOperation, "unknown") != "engine_error" {
+		t.Fatal("incorrect failure classification")
+	}
+}
 
 func TestCompareAssignment(t *testing.T) {
 	t.Parallel()

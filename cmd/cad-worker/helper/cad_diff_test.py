@@ -51,10 +51,18 @@ with TemporaryDirectory() as tmp:
         assert report["changed"] == bool(added or removed)
         assert isclose(report["added_mm3"], added, abs_tol=1e-5)
         assert isclose(report["removed_mm3"], removed, abs_tol=1e-5)
-        assert set(diff["meshes"](layers)) == {i for i in layers if layers[i]}
+        assert set(diff["meshes"](layers, report["mesh_origin_mm"])) == {i for i in layers if layers[i]}
+    far = BRepPrimAPI_MakeBox(gp_Pnt(1e8, 1e8, 1e8), 1, 1, 1).Shape()
+    save(far, before)
+    save(far, after)
+    report, layers = diff["compare"](before, after, False)
+    origin = report["mesh_origin_mm"]
+    assert origin == [100000000.5] * 3
+    vertices = diff["meshes"](layers, origin)[1].reshape(-1, 3)
+    assert (vertices.max(axis=0) - vertices.min(axis=0)).tolist() == [1, 1, 1]
     save(BRepAlgoAPI_Fuse(plate(), move(plate())).Shape(), after)
     try:
         diff["compare"](before, after, False)
         raise AssertionError("accepted multi-solid STEP")
-    except ValueError:
+    except diff["UnsupportedPart"]:
         pass

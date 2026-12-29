@@ -2,11 +2,17 @@ package convert
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 )
+
+// ErrCADCompareSolid identifies an unsupported shape after a successful STEP read.
+var ErrCADCompareSolid = errors.New("CAD comparison requires one closed solid per STEP file")
 
 // CompareSTEP runs both guards before passing the ordered pair to OCCT.
 // The renderer and the GLB writer share the same triangulated boolean solids.
@@ -43,6 +49,8 @@ func (c CADConverter) CompareSTEP(ctx context.Context, dir string, align bool) e
 				return ErrCADUnreadable
 			case 3:
 				return ErrCADTooComplex
+			case 4:
+				return ErrCADCompareSolid
 			}
 		}
 		return err
@@ -57,6 +65,27 @@ func (c CADConverter) CompareSTEP(ctx context.Context, dir string, align bool) e
 	m, err := readModelMesh(ctx, mesh, cadVerdict{Triangles: int(info.Size() / 44)}, "step")
 	if err != nil {
 		return err
+	}
+	report, _, err := OpenJobFile(filepath.Join(dir, "report.json"))
+	if err != nil {
+		return err
+	}
+	defer report.Close()
+	data, err := io.ReadAll(io.LimitReader(report, (1<<20)+1))
+	if err != nil {
+		return err
+	}
+	var doc struct {
+		Origin []float64 `json:"mesh_origin_mm"`
+	}
+	if len(data) > 1<<20 || json.Unmarshal(data, &doc) != nil || len(doc.Origin) != 3 {
+		return ErrCADEmptyResult
+	}
+	for i, v := range doc.Origin {
+		if math.Abs(v) > 1e9 {
+			return ErrCADEmptyResult
+		}
+		m.originMM[i] = v
 	}
 	return m.writeGLB(ctx, filepath.Join(dir, "diff.glb"), "cad-diff")
 }
