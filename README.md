@@ -57,8 +57,16 @@ and `operation=convert` for exports.
 ## Compare STEP revisions
 
 Enable the optional `cad-diff` profile. Send two STEP or STP files in order, original
-first. Each file must contain a single closed solid. The model uses grey for
-common material, green for additions and red for removals.
+first. Either file can contain a part or a self-contained assembly of up to 512
+valid closed solids. The model uses grey for common material, green for additions
+and red for removals.
+
+The comparison uses the union of each revision in its placed coordinates.
+Overlaps count once. Splitting a body without changing the occupied space
+leaves `changed` false. The report includes input solid counts, bounds, volumes
+and the excess volume from overlaps. Loose curves and points are flagged and
+excluded. Open surfaces cannot be compared. Automatic alignment moves the
+whole revision together.
 
 ```sh
 curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=compare -F target=glb \
