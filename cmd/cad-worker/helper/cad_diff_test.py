@@ -119,6 +119,21 @@ with TemporaryDirectory() as tmp:
         assert isclose(report["removed_mm3"], minus, abs_tol=1e-5), report
         assert bool(plus or minus) == report["changed"]
 
+    # Repeated instances have no unique volume anchor. The added instance
+    # shifts the assembly centre and the revision may also reorder the parts.
+    triple = [unit, place(unit, 30), place(unit, 0, 50)]
+    save(group(*triple), before)
+    four = group(place(unit, 200), *reversed(triple))
+    for revision in [place(four, 1000, 1000, 1000), move(four)]:
+        save(revision, after)
+        report, _ = diff["compare"](before, after, True)
+        assert isclose(report["common_mm3"], 3000, abs_tol=1e-5), report["common_mm3"]
+        assert isclose(report["added_mm3"], 1000, abs_tol=1e-5)
+        assert not report["removed"]
+        report, _ = diff["compare"](after, before, True)
+        assert isclose(report["removed_mm3"], 1000, abs_tol=1e-5)
+        assert not report["added"]
+
     save(cube(), before)
     # Bound import work before validation or boolean operations.
     save(group(*(place(unit, 12*i) for i in range(diff["MAX_SOLIDS"]+1))), after)

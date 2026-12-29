@@ -203,9 +203,33 @@ def candidates(original, revision, fa, fb):
                 yield rot, ca - rot @ cb
 
 
+def neighbour_distances(revision, count):
+    # Bounding-box centres are cheap hints for repeated instances. Their
+    # distances do not depend on assembly translation or STEP export order.
+    centres = np.array([body["bounds_mm"] for body in revision.report["solids"]]).mean(axis=1)
+    distances = np.linalg.norm(centres[:, None, :] - centres[None, :, :], axis=2)
+    return np.sort(distances, axis=1)[:, 1:count+1]
+
+
+def repeated_anchors(original, revision, repeated, volumes):
+    rows, cols = np.nonzero(repeated)
+    if not len(rows):
+        return []
+    # Limit the neighbourhood and the number of full OCCT frame evaluations
+    # even if all 512 x 512 volume pairs match.
+    count = min(8, min(repeated.shape) - 1)
+    left = neighbour_distances(original, count)
+    right = neighbour_distances(revision, count)
+    error = np.zeros(len(rows))
+    for a, b in zip(left.T, right.T):
+        error += np.abs(a[rows] - b[cols])
+    order = np.lexsort((-volumes[rows], error))
+    return [(rows[k], cols[k]) for k in order[:2]]
+
+
 def assembly_candidates(original: Revision, revision: Revision):
     # An added component can move the assembly bounding-box centre. Generate
-    # alternative poses from the largest unambiguous equal-volume bodies.
+    # alternative poses from unique bodies and repeated instance patterns.
     # Volume is a candidate filter only. Score against the whole assembly.
     yield np.eye(3), np.zeros(3)
     left, right = original.solids, revision.solids
@@ -214,7 +238,7 @@ def assembly_candidates(original: Revision, revision: Revision):
     match = np.isclose(va[:, None], vb[None, :], rtol=1e-7, atol=1e-9)
     unique = (match.sum(axis=1)[:, None] == 1) & (match.sum(axis=0) == 1)
     anchors = sorted(zip(*np.where(match & unique)), key=lambda pair: -va[pair[0]])
-    for i, j in anchors[:2]:
+    for i, j in anchors[:2] + repeated_anchors(original, revision, match & ~unique, va):
         a, b = left[i], right[j]
         yield from candidates(a, b, frame_and_points(a)[0], frame_and_points(b)[0])
 
