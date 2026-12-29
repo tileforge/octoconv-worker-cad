@@ -86,6 +86,21 @@ Recognition is optional and bounded to 256 holes and 256 edge chamfers per revis
 files near the size budget may omit the metadata. The existing PNG rendering
 and STEP to STL paths are unchanged.
 
+## Pockets, slots and fillets
+
+The optional STEP feature inventory also describes flat-bottom rectangular
+pockets, round-ended slots, open rectangular channels and straight edge
+rounds. The reported lengths and widths include rounded ends. Pocket
+corner radii belong to the pocket. Fillets require a constant-radius
+cylinder tangent to two planes. Interrupted cuts, sloped walls and
+variable-radius blends may be omitted.
+
+CAD Diff compares matching features in the aligned frame. Small moves
+can be paired by proximity. The lists are geometric estimates and do not
+contain CAD history. Up to 128 of these features per revision share the
+existing analysis budget. Check `machining_status` before using counts.
+Older files can omit these fields.
+
 ## Compare STEP revisions
 
 Enable the optional `cad-diff` profile. Send two STEP or STP files in order, original
