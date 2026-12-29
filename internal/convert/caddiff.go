@@ -12,7 +12,7 @@ import (
 )
 
 // ErrCADCompareSolid identifies an unsupported shape after a successful STEP read.
-var ErrCADCompareSolid = errors.New("CAD comparison requires one closed solid per STEP file")
+var ErrCADCompareSolid = errors.New("CAD comparison requires valid closed solids in each STEP file")
 
 // CompareSTEP runs both guards before passing the ordered pair to OCCT.
 // The renderer and the GLB writer share the same triangulated boolean solids.

@@ -1,16 +1,17 @@
 #!/opt/venv/bin/python -IB
-"""Compare isolated B-rep solids. Mesh only the validated boolean results."""
+"""Compare occupied volumes of two STEP revisions, then mesh the boolean results."""
 import itertools
 import json
 import math
 import os
 import sys
+from typing import NamedTuple
 
 import numpy as np
 
 from OCP.BRep import BRep_Tool
 from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCP.BRepCheck import BRepCheck_Analyzer
@@ -29,14 +30,21 @@ from OCP.collections import List_TopoDS_Shape
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Trsf
 
+MAX_SOLIDS = 512
 MAX_FACES = 25000
 MAX_TRIANGLES = 1200000
 MAX_REGIONS = 512
 COLORS = {1: (154, 173, 187), 2: (5, 176, 121), 3: (239, 72, 66)}
 
 
+class Revision(NamedTuple):
+    material: object
+    report: dict
+    solids: list
+
+
 class UnsupportedPart(ValueError):
-    """The input is not a single closed solid."""
+    """The input is missing valid closed solids or contains open surfaces."""
 
 
 def parts(shape, kind):
@@ -76,36 +84,63 @@ def volume(solid):
     return v
 
 
-def read_step(filename):
+def check_import(checks):
+    checks.Start()
+    while checks.More():
+        if checks.Value().NbFails():
+            raise ValueError("incomplete STEP import")
+        checks.Next()
+
+
+def read_step(filename) -> Revision:
     reader = STEPControl_Reader()
     if not Interface_Static.SetCVal_s("xstep.cascade.unit", "MM"):
         raise RuntimeError("unit configuration")
     if reader.ReadFile(filename) != IFSelect_RetDone:
         raise ValueError("STEP read failed")
-    checks = reader.WS().ModelCheckList(False)
-    checks.Start()
-    while checks.More():
-        if checks.Value().NbFails():
-            raise ValueError("STEP load failed")
-        checks.Next()
+    check_import(reader.WS().ModelCheckList(False))
     roots = reader.NbRootsForTransfer()
     if not roots or reader.TransferRoots() != roots:
         raise ValueError("partial STEP import")
+    check_import(reader.WS().TransferReader().TransientProcess().CheckList(True))
     shape = reader.OneShape()
     if shape.IsNull():
         raise ValueError("no shape")
-    for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX):
-        if TopExp_Explorer(shape, kind, TopAbs_SOLID).More():
-            raise UnsupportedPart("loose geometry")
-    solids = list(itertools.islice(parts(shape, TopAbs_SOLID), 2))
-    if len(solids) != 1:
-        raise UnsupportedPart("expected one solid")
-    solid = solids[0]
+    # OneShape retains nested placements. Enumerate occurrences before union
+    # so repeated instances and contact between bodies do not change counts.
+    solids = list(itertools.islice(parts(shape, TopAbs_SOLID), MAX_SOLIDS + 1))
+    if len(solids) > MAX_SOLIDS:
+        raise OverflowError()
+    if not solids or TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More():
+        raise UnsupportedPart("expected closed solids without loose faces")
+    auxiliary = any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
+                    for kind in (TopAbs_EDGE, TopAbs_VERTEX))
     try:
-        validate(solid)
+        validate(shape)
+        bodies = [region(s) for s in solids]
     except ValueError as exc:
         raise UnsupportedPart(str(exc)) from exc
-    return solid
+    if len(solids) == 1:
+        material, occupied = solids[0], bodies[0]["volume_mm3"]
+    else:
+        # A plain compound double-counts intersecting and coincident solids.
+        # Fuse all occurrences in a single operation, in their world positions.
+        material, islands = operate(BRepAlgoAPI_Fuse, solids[0], solids[1:])
+        if not islands:
+            raise RuntimeError("empty union")
+        occupied = math.fsum(volume(s) for s in islands)
+    total = math.fsum(body["volume_mm3"] for body in bodies)
+    largest = max(body["volume_mm3"] for body in bodies)
+    tolerance = max(1e-6, total * 1e-6)
+    if occupied > total + tolerance or occupied < largest - tolerance:
+        raise RuntimeError("invalid union volume")
+    report = {
+        "volume_mm3": occupied, "bounds_mm": bounds(material).tolist(),
+        "solid_count": len(bodies), "solids": bodies,
+        "overlap_mm3": total - occupied if total - occupied > tolerance else 0.0,
+        "ignored_curves_or_points": auxiliary,
+    }
+    return Revision(material, report, solids)
 
 
 def frame_and_points(shape):
@@ -157,32 +192,85 @@ def transformed(shape, rotation, offset):
     return BRepBuilderAPI_Transform(shape, transform, True).Shape()
 
 
-def align(original, revision):
+def candidates(original, revision, fa, fb):
     """Evaluate all proper signed permutations. No scaling or reflection."""
-    fa, a = frame_and_points(original)
-    fb, b = frame_and_points(revision)
     ca = oriented_center(original, fa)
     cb = oriented_center(revision, fb)
-    best = None
     for perm in itertools.permutations(range(3)):
         for signs in itertools.product((-1, 1), repeat=3):
             rot = (fa[:, perm] * signs) @ fb.T
-            if np.linalg.det(rot) < 0:
-                continue
-            offset = ca - rot @ cb
-            moved = b @ rot.T + offset
-            d2 = np.sum((a[:, None, :] - moved[None, :, :])**2, axis=2)
-            score = d2.min(axis=0).mean() + d2.min(axis=1).mean()
-            rank = (round(float(score), 10), -round(float(np.trace(rot)), 10))
-            if best is None or rank < best[0]:
-                best = (rank, rot, offset)
+            if np.linalg.det(rot) > 0:
+                yield rot, ca - rot @ cb
+
+
+def neighbour_distances(revision, count):
+    # Bounding-box centres are cheap hints for repeated instances. Their
+    # distances do not depend on assembly translation or STEP export order.
+    centres = np.array([body["bounds_mm"] for body in revision.report["solids"]]).mean(axis=1)
+    distances = np.linalg.norm(centres[:, None, :] - centres[None, :, :], axis=2)
+    return np.sort(distances, axis=1)[:, 1:count+1]
+
+
+def repeated_anchors(original, revision, repeated, volumes):
+    rows, cols = np.nonzero(repeated)
+    if not len(rows):
+        return []
+    # Limit the neighbourhood and the number of full OCCT frame evaluations
+    # even if all 512 x 512 volume pairs match.
+    count = min(8, min(repeated.shape) - 1)
+    left = neighbour_distances(original, count)
+    right = neighbour_distances(revision, count)
+    error = np.zeros(len(rows))
+    for a, b in zip(left.T, right.T):
+        error += np.abs(a[rows] - b[cols])
+    order = np.lexsort((-volumes[rows], error))
+    return [(rows[k], cols[k]) for k in order[:2]]
+
+
+def assembly_candidates(original: Revision, revision: Revision):
+    # An added component can move the assembly bounding-box centre. Generate
+    # alternative poses from unique bodies and repeated instance patterns.
+    # Volume is a candidate filter only. Score against the whole assembly.
+    yield np.eye(3), np.zeros(3)
+    left, right = original.solids, revision.solids
+    va = np.array([r["volume_mm3"] for r in original.report["solids"]])
+    vb = np.array([r["volume_mm3"] for r in revision.report["solids"]])
+    match = np.isclose(va[:, None], vb[None, :], rtol=1e-7, atol=1e-9)
+    unique = (match.sum(axis=1)[:, None] == 1) & (match.sum(axis=0) == 1)
+    anchors = sorted(zip(*np.where(match & unique)), key=lambda pair: -va[pair[0]])
+    for i, j in anchors[:2] + repeated_anchors(original, revision, match & ~unique, va):
+        a, b = left[i], right[j]
+        yield from candidates(a, b, frame_and_points(a)[0], frame_and_points(b)[0])
+
+
+def align(original: Revision, revision: Revision):
+    fa, a = frame_and_points(original.material)
+    fb, b = frame_and_points(revision.material)
+    poses = candidates(original.material, revision.material, fa, fb)
+    assembly = len(original.solids) > 1 or len(revision.solids) > 1
+    if assembly:
+        poses = itertools.chain(assembly_candidates(original, revision), poses)
+    best = None
+    for rot, offset in poses:
+        moved = b @ rot.T + offset
+        d2 = np.sum((a[:, None, :] - moved[None, :, :])**2, axis=2)
+        forward, backward = d2.min(axis=0), d2.min(axis=1)
+        score = forward.mean() + backward.mean()
+        # Preserve exact landmarks even when a distant component was added.
+        hits = 0
+        if assembly:
+            hits = np.count_nonzero(forward < 1e-10) + np.count_nonzero(backward < 1e-10)
+        rank = (-hits, round(float(score), 10), -round(float(np.trace(rot)), 10))
+        if best is None or rank < best[0]:
+            best = (rank, rot, offset)
     return best[1], best[2]
 
 
-def boolean(op, a, b):
+def operate(op, a, others):
     args, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
     args.Append(a)
-    tools.Append(b)
+    for other in others:
+        tools.Append(other)
     builder = op()
     builder.SetArguments(args)
     builder.SetTools(tools)
@@ -196,7 +284,11 @@ def boolean(op, a, b):
     solids = list(itertools.islice(parts(shape, TopAbs_SOLID), MAX_REGIONS + 1))
     if len(solids) > MAX_REGIONS:
         raise OverflowError()
-    return solids
+    return shape, solids
+
+
+def boolean(op, a, b):
+    return operate(op, a, [b])[1]
 
 
 def region(solid):
@@ -327,19 +419,20 @@ def preview(surfaces, path):
 
 
 def compare(before, after, automatic):
-    a, b = read_step(before), read_step(after)
-    base, new = region(a), region(b)
+    original, revision = read_step(before), read_step(after)
+    a, base = original.material, original.report
+    b, new = revision.material, revision.report
     rot, offset = np.eye(3), np.zeros(3)
     if automatic:
-        rot, offset = align(a, b)
+        rot, offset = align(original, revision)
         b = transformed(b, rot, offset)
     common = boolean(BRepAlgoAPI_Common, a, b)
     added = boolean(BRepAlgoAPI_Cut, b, a)
     removed = boolean(BRepAlgoAPI_Cut, a, b)
     add_regions, remove_regions = [region(s) for s in added], [region(s) for s in removed]
-    kept = sum(volume(s) for s in common)
-    plus = sum(r["volume_mm3"] for r in add_regions)
-    minus = sum(r["volume_mm3"] for r in remove_regions)
+    kept = math.fsum(volume(s) for s in common)
+    plus = math.fsum(r["volume_mm3"] for r in add_regions)
+    minus = math.fsum(r["volume_mm3"] for r in remove_regions)
     for actual, expected in ((kept + minus, base["volume_mm3"]), (kept + plus, new["volume_mm3"])):
         if not math.isclose(actual, expected, rel_tol=1e-6, abs_tol=1e-6):
             raise RuntimeError("volume balance failed")
