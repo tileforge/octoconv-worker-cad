@@ -160,7 +160,7 @@ def plane_end(rim, axis, planes, faces, cache):
     return i, cache[i]
 
 
-def extension(rim, axis, cones, steps, planes, faces, cache, allow_step=True):
+def extension(rim, axis, cones, steps, planes, faces, cache, remaining=4):
     """Walk from a pilot cylinder outwards to an opening or closed bottom."""
     cone = cones.get(rim.edges)
     if cone:
@@ -168,19 +168,22 @@ def extension(rim, axis, cones, steps, planes, faces, cache, allow_step=True):
         depth = dot(difference(outer.centre, rim.centre), axis)
         if depth <= EPS:
             return None
-        if kind == "countersink":
-            end = plane_end(outer, axis, planes, faces, cache)
-            if end is None or outer.edges & end[1]:
-                return None
-        width = abs(outer.radius - rim.radius)
-        return kind == "countersink", [
-            {
-                "kind": kind,
-                "diameter_mm": outer.radius * 2,
-                "depth_mm": depth,
-                "angle_deg": 2 * degrees(atan2(width, depth)),
-            }
-        ]
+        if remaining == 0:
+            return None
+        section = {
+            "kind": kind,
+            "diameter_mm": outer.radius * 2,
+            "depth_mm": depth,
+            "angle_deg": 2 * degrees(atan2(abs(outer.radius - rim.radius), depth)),
+        }
+        if kind == "drill_point":
+            return False, [section]
+        # Follow the large rim onto its plane. That plane may be the
+        # shoulder of a wider cylinder rather than an exterior opening.
+        entrance = extension(outer, axis, cones, steps, planes, faces, cache, remaining - 1)
+        if not entrance or not entrance[0]:
+            return None
+        return True, [section, *entrance[1]]
 
     end = plane_end(rim, axis, planes, faces, cache)
     if end is None:
@@ -207,13 +210,13 @@ def extension(rim, axis, cones, steps, planes, faces, cache, allow_step=True):
         # A separate, non-concentric opening on this plane.
         return True, []
     depth = dot(difference(mouth.centre, shoulder.centre), axis)
-    if not allow_step or depth <= EPS:
+    if remaining == 0 or depth <= EPS:
         return None
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(faces[i], props)
     if not isclose(props.Mass(), pi * (shoulder.radius**2 - rim.radius**2), rel_tol=1e-7):
         return None
-    entrance = extension(mouth, axis, cones, steps, planes, faces, cache, False)
+    entrance = extension(mouth, axis, cones, steps, planes, faces, cache, remaining - 1)
     if not entrance or not entrance[0]:
         return None
     return True, [
@@ -437,6 +440,10 @@ def possible_change(a, b):
             for name, equal in (("diameter", same_diameter), ("depth", same_depth), ("type", same_type))
             if not equal
         ]
+        # Opposite shoulders may change depth by equal and opposite amounts.
+        # Both pilot endpoints translate together while the mouths stay fixed.
+        if not same_start and not same_end and same_depth and dist(difference(u, x), difference(v, y)) <= EPS:
+            fields.append("position")
         if profile_change:
             fields.append("profile")
         tilted = not on_axis(u, v, a["axis"])

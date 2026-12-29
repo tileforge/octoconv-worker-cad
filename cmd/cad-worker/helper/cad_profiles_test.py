@@ -106,6 +106,29 @@ def test_profiles():
     (composite,) = h.analyse_model(combined)["holes"]
     assert [p["kind"] for p in composite["profile"]] == ["counterbore", "countersink", "drill_point"]
     assert isclose(composite["total_depth_mm"], 11 + 4 / tan(radians(59)))
+    # The large conical rim may itself be the inner loop of a shoulder.
+    stepped = hole(entry(hole(blank, 25, 25, -1), 25, 25, 4, 2, level=12), 25, 25, 12, 9)
+    (compound,) = h.analyse_model(stepped)["holes"]
+    assert isclose(compound["total_depth_mm"], 16), compound["total_depth_mm"]
+    assert [p["kind"] for p in compound["profile"]] == ["countersink", "counterbore"]
+    # Two concentric annuli form a single stepped hole, not three bores.
+    nested = hole(hole(hole(blank, 25, 25, -1), 25, 25, 8, 6), 25, 25, 12, 9)
+    (pilot,) = h.analyse_model(nested)["holes"]
+    assert isclose(pilot["depth_mm"], 8) and isclose(pilot["total_depth_mm"], 16)
+    assert [p["diameter_mm"] for p in pilot["profile"]] == [12, 18]
+
+    def two_ends(bottom, top):
+        s = hole(blank, 50, 30, -1)
+        s = cut(s, BRepPrimAPI_MakeCylinder(ax(50, 30, -1), 6, 1 + bottom))
+        return hole(s, 50, 30, 16 - top, 6)
+
+    identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    shifted = h.analyse([two_ends(2, 4)], [two_ends(3, 3)], identity, [0, 0, 0])
+    assert shifted["profile_changes"] == [{"before": 0, "after": 0}]
+    assert shifted["changes"] == [{"before": 0, "after": 0, "fields": ["position"]}], shifted["changes"]
+    shorter = h.analyse([two_ends(2, 4)], [two_ends(3, 4)], identity, [0, 0, 0])
+    assert shorter["changes"][0]["fields"] == ["depth"]
+
     with TemporaryDirectory() as tmp:
         p, q = tmp + "/a.step", tmp + "/b.step"
         fixtures["write"](original, p)

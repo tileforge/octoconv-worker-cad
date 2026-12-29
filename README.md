@@ -68,7 +68,9 @@ includes the counterbore, conical mouth and drill point. Cone angles are
 included angles in degrees. A hole chamfer and a fastener countersink can
 share identical geometry, so both use `countersink`. Straight rectangular
 strips across convex right-angle edges are reported in `chamfers` with
-their corners, length, setbacks and acute angle.
+their corners, length, setbacks and acute angle. Only strips at least twice
+as long as their sloping width qualify. The profile walk is limited to four
+extra sections per end. More deeply nested profiles are omitted.
 
 CAD Diff includes the same data in the JSON report. `before` and `holes`
 describe the original and the aligned revision in the same coordinate frame.
