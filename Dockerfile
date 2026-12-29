@@ -28,6 +28,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=venv /opt/venv /opt/venv
 COPY --from=stl --chmod=0755 /src/cmd/cad-stl/target/release/cad-stl /usr/local/bin/cad-stl
+COPY cmd/cad-worker/helper/cad_recesses.py /opt/venv/lib/python3.11/site-packages/cad_recesses.py
 COPY cmd/cad-worker/helper/cad_holes.py /opt/venv/lib/python3.11/site-packages/cad_holes.py
 COPY cmd/cad-worker/helper/cad-mesh /usr/local/bin/cad-mesh
 COPY cmd/cad-worker/helper/cad-guard /usr/local/bin/cad-guard

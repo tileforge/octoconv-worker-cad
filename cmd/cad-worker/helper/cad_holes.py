@@ -1,4 +1,4 @@
-"""Recognize round bore profiles and planar edge chamfers on placed STEP solids."""
+"""Recognize machined features on placed STEP solids."""
 
 import json
 import mmap
@@ -312,7 +312,7 @@ def bevel(index, planes, edges, neighbours, body):
     }
 
 
-def solid_holes(solid, body, remaining, chamfers=None):
+def solid_holes(solid, body, remaining, chamfers=None, topology=None):
     faces, walls, planes, borders, neighbours = [], {}, {}, {}, defaultdict(list)
     for i, item in enumerate(parts(solid, TopAbs_FACE)):
         remaining[0] -= 1
@@ -349,6 +349,8 @@ def solid_holes(solid, body, remaining, chamfers=None):
             if i in walls or (chamfers is not None and i in planes and len(edges) < 5):
                 edges.append(TopoDS.Edge(edge))
         borders[i] = edges
+    if topology is not None:
+        topology.append((faces, planes, neighbours, body))
     if chamfers is not None:
         for i in planes:
             if len(borders[i]) == 4:
@@ -365,13 +367,13 @@ def solid_holes(solid, body, remaining, chamfers=None):
             yield hole
 
 
-def detect(solids, chamfers=None):
+def detect(solids, chamfers=None, topology=None):
     holes = []
     remaining = [MAX_FACES, MAX_EDGES]
     for body, solid in enumerate(solids, 1):
         if body > 512:
             raise OverflowError()
-        for hole in solid_holes(solid, body, remaining, chamfers):
+        for hole in solid_holes(solid, body, remaining, chamfers, topology):
             if len(holes) >= MAX_HOLES:
                 raise OverflowError()
             holes.append(hole)
@@ -545,12 +547,16 @@ def analyse_model(shape):
 def analyse(solids, revision=None, rotation=None, offset=None):
     """Optional metadata must not turn a successful export into a failed job."""
     try:
+        deadline = time.monotonic() + ANALYSIS_SECONDS * 0.75
+        original = []
+        revised = None
         chamfers = []
-        holes = detect(solids, chamfers)
+        holes = detect(solids, chamfers, original)
         features = {"version": 1, "status": "ok", "holes": holes, "chamfers": chamfers}
         if revision is not None:
             bevels = []
-            new = [transform(h, rotation, offset) for h in detect(revision, bevels)]
+            revised = []
+            new = [transform(h, rotation, offset) for h in detect(revision, bevels, revised)]
             aligned = [transform_bevel(c, rotation, offset) for c in bevels]
             # Keep the v1 fields vocabulary intact for old readers. A change
             # of cone angle alone may leave the pilot dimensions unchanged.
@@ -570,6 +576,16 @@ def analyse(solids, revision=None, rotation=None, offset=None):
                 chamfers=aligned,
                 chamfer_changes=changes(chamfers, aligned, bevel_change),
             )
+        try:
+            import cad_recesses
+
+            return cad_recesses.extend(features, original, revised, rotation, offset, deadline)
+        except OverflowError:
+            features["machining_status"] = "limit"
+        except Exception:
+            features["machining_status"] = "unavailable"
+        if len(json.dumps(features, separators=(",", ":"))) > MAX_RESULT:
+            features.pop("machining_status", None)
         return features
     except OverflowError:
         return {"version": 1, "status": "limit"}
