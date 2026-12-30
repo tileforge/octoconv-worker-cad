@@ -124,6 +124,31 @@ contain CAD history. Up to 128 of these features per revision share the
 existing analysis budget. Check `machining_status` before using counts.
 Older files can omit these fields.
 
+## Create a drawing sheet
+
+Enable `cad-drawing` to generate a vector PDF or SVG from one STEP, IGES
+or STL. The optional worker uses the model image and the same bounded mesh
+readers as previews. Each job also returns a JSON report.
+
+```sh
+curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=drawing -F target=pdf \
+  -F file=@bracket.step -F 'opts={"sheet":"a3","projection":"first_angle","hidden_lines":true}' \
+  "$OCTOCONV_URL/v1/jobs"
+```
+
+The sheet shows front, right, top and isometric views at a shared scale.
+First-angle projection places the right view on the left and the top view
+below the front. Set `projection` to `third_angle` to reverse the layout.
+`sheet` accepts `a3` (default) or `a4`. Hidden lines are off by default.
+Overall dimensions use millimetres. For unscaled STL files, set
+`assume_unit` to `mm` (default), `cm`, `m`, `inch`, `foot` or `micrometre`.
+Print at 100% to retain the indicated scale.
+
+Use these projections for reference. Curves are approximated by mesh
+segments. The sheet does not specify tolerances or feature dimensions.
+The worker limits each input to 250,000 triangles or 150,000 wire segments.
+A separate budget bounds visibility tests and the final vector paths.
+
 ## Repair an STL mesh
 
 Enable the optional `cad-repair` profile and send one ASCII or binary STL.
