@@ -113,3 +113,21 @@ func TestSheetLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSheetSourceUnitNote(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, source, unit, expected string }{
+		{"declared", "declared", "inch", "SOURCE UNIT    /    INCH"},
+		{"unknown", "none", "unspecified", "SOURCE UNIT UNKNOWN"},
+		{"assumed", "default_assumed", "mm", "SOURCE UNIT ASSUMED    /    MM"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := box()
+			m.Format, m.Unit, m.UnitSource = "iges", tc.unit, tc.source
+			svg, _, err := Sheet(t.Context(), m, Options{Sheet: "a4", Projection: "first_angle"}, "svg")
+			if err != nil || !bytes.Contains(svg, []byte(tc.expected)) {
+				t.Fatalf("missing %s: %v", tc.expected, err)
+			}
+		})
+	}
+}

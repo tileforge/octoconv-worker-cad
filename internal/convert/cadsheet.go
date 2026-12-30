@@ -54,23 +54,10 @@ func (c CADConverter) DrawingSheet(ctx context.Context, format, target string, s
 	if err != nil || draft.Format != format || draft.Triangles != verdict.Triangles || draft.Segments != verdict.Segments || len(draft.BBox.Min) != 3 || len(draft.BBox.Max) != 3 {
 		return nil, ErrCADMeasurementsInvalid
 	}
-	unit, source, _, err := cadUnitFor(draft, "")
-	if err != nil {
-		return nil, err
-	}
-	factor := 1.
-	if format == "stl" {
-		unit, _ = opts["assume_unit"].(string)
-		source = "client_assumed"
-		if unit == "" {
-			unit, source = "mm", "default_assumed"
-		}
-		factor = cadMMPerUnit[unit]
-		if factor <= 0 {
-			return nil, ErrCADMeasurementsInvalid
-		}
-	} else if unit == "unspecified" {
-		unit, source = "mm", "default_assumed"
+	assume, _ := opts["assume_unit"].(string)
+	unit, source, factor := sheetUnits(draft, assume)
+	if factor <= 0 {
+		return nil, ErrCADMeasurementsInvalid
 	}
 	model := drawing.Model{Format: format, Unit: unit, UnitSource: source}
 	for i := range model.Dimensions {
@@ -115,4 +102,25 @@ func (c CADConverter) DrawingSheet(ctx context.Context, format, target string, s
 		return nil, err
 	}
 	return [][]byte{body, report}, nil
+}
+
+// OCCT produces millimetres even when the IGES measurement draft has
+// no invertible applied factor. Only raw STL coordinates need scaling.
+func sheetUnits(d cadMeasureDraft, assume string) (string, string, float64) {
+	if d.Format == "stl" {
+		if assume != "" {
+			return assume, "client_assumed", cadMMPerUnit[assume]
+		}
+		return "mm", "default_assumed", 1
+	}
+	if d.DeclaredUnitRaw != "" {
+		return "unspecified", "none", 1
+	}
+	if d.DeclaredUnit != "" {
+		if _, ok := cadMMPerUnit[d.DeclaredUnit]; ok {
+			return d.DeclaredUnit, "declared", 1
+		}
+		return "unspecified", "none", 1
+	}
+	return "mm", "default_assumed", 1
 }

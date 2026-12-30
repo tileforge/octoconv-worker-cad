@@ -134,7 +134,11 @@ func (d *document) title(r report) {
 	block(right-64, "SCALE", r.Scale)
 	block(right-32, "SHEET", strings.ToUpper(r.Sheet)+"   1/1")
 	foot := "REFERENCE ONLY    /    MESH PROJECTION"
-	if r.Source != "declared" {
+	if r.Source == "none" {
+		foot += "     * SOURCE UNIT UNKNOWN    /    OUTPUT MM"
+	} else if r.Source == "declared" && r.Unit != "mm" {
+		foot += "     SOURCE UNIT    /    " + strings.ToUpper(r.Unit)
+	} else if r.Source != "declared" {
 		foot += "     * SOURCE UNIT ASSUMED    /    " + strings.ToUpper(r.Unit)
 	}
 	d.text(left, bottom+4.5, 2.3, foot, frame.color, false, false)
