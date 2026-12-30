@@ -88,6 +88,7 @@ func (c CADConverter) CompareSTEP(ctx context.Context, dir string, align bool) e
 		return err
 	}
 	var doc struct {
+		BOM      json.RawMessage `json:"bom"`
 		Features json.RawMessage `json:"features"`
 		Origin   []float64       `json:"mesh_origin_mm"`
 	}
@@ -101,5 +102,6 @@ func (c CADConverter) CompareSTEP(ctx context.Context, dir string, align bool) e
 		m.originMM[i] = v
 	}
 	m.features = doc.Features
+	m.bom = doc.BOM
 	return m.writeGLB(ctx, filepath.Join(dir, "diff.glb"), "cad-diff")
 }

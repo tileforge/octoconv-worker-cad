@@ -70,7 +70,7 @@ func TestGLBRefusesMalformedGeometry(t *testing.T) {
 
 func TestComparisonUsesSharedWorldTranslation(t *testing.T) {
 	t.Parallel()
-	raw, err := glbHeader([]*modelPart{{id: 1, count: 3}, {id: 3, count: 3}}, "cad-diff", 16, 4, 96, [3]float64{100000000.5, 2000, -3000}, nil)
+	raw, err := glbHeader([]*modelPart{{id: 1, count: 3}, {id: 3, count: 3}}, "cad-diff", 16, 4, 96, [3]float64{100000000.5, 2000, -3000}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,17 +98,19 @@ func TestGLBHoleMetadata(t *testing.T) {
 	t.Parallel()
 	parts := []*modelPart{{id: 1, count: 3}}
 	for _, format := range []string{"step", "cad-diff", "iges", "stl"} {
-		var features json.RawMessage
+		var features, bom json.RawMessage
 		if format == "step" || format == "cad-diff" {
+			bom = json.RawMessage(`{"version":1,"status":"ok","current":{}}`)
 			features = json.RawMessage(`{"version":1,"status":"ok","holes":[]}`)
 		}
-		raw, err := glbHeader(parts, format, 16, 4, 48, [3]float64{1, 2, 3}, features)
+		raw, err := glbHeader(parts, format, 16, 4, 48, [3]float64{1, 2, 3}, features, bom)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var doc struct {
 			Asset struct {
 				Extras struct {
+					BOM      json.RawMessage `json:"bom"`
 					Features json.RawMessage `json:"features"`
 					Origin   *[3]float64     `json:"mesh_origin_mm"`
 				}
@@ -118,7 +120,7 @@ func TestGLBHoleMetadata(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := doc.Asset.Extras
-		if string(e.Features) != string(features) || (features != nil) != (e.Origin != nil) {
+		if string(e.BOM) != string(bom) || string(e.Features) != string(features) || (features != nil) != (e.Origin != nil) {
 			t.Errorf("metadata mismatch for %s", format)
 		}
 	}

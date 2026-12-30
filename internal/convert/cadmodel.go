@@ -52,11 +52,13 @@ func (c CADConverter) exportModel(ctx context.Context, format, input, output str
 	}
 	if format == "step" {
 		model.features = v.Features
+		model.bom = v.BOM
 	}
 	return model.writeGLB(ctx, output, format)
 }
 
 type modelMesh struct {
+	bom      json.RawMessage
 	features json.RawMessage
 	originMM [3]float64 // shared local origin in source space for comparisons
 	xyz      []byte     // Z-up XYZ in millimetres, converted to Y-up metres on export.
