@@ -298,7 +298,7 @@ func cadDXFClear(path string) error {
 	return nil
 }
 
-func (c CADConverter) dxfDrawing(ctx context.Context, jobDir, inPath, clientOut, measure, layout string, st cadStager) (cadDXFDrawing, error) {
+func (c CADConverter) dxfDrawing(ctx context.Context, jobDir, inPath, clientOut, measure, layout string, st cadStager, frame ...float64) (cadDXFDrawing, error) {
 	var d cadDXFDrawing
 	st.enter(cadStageGuard)
 	if _, err := c.guardStage(ctx, jobDir, "dxf", inPath); err != nil {
@@ -318,7 +318,7 @@ func (c CADConverter) dxfDrawing(ctx context.Context, jobDir, inPath, clientOut,
 		}
 	}
 	st.enter(cadStageDXF)
-	v, err := c.dxfStage(ctx, jobDir, inPath, draw, render, texts, measure, layout)
+	v, err := c.dxfStage(ctx, jobDir, inPath, draw, render, texts, measure, layout, frame...)
 	if err != nil {
 		return d, err
 	}
@@ -387,7 +387,7 @@ func (c CADConverter) dxfInk(ctx context.Context, jobDir, clean string, render C
 	return nil
 }
 
-func (c CADConverter) dxfStage(ctx context.Context, jobDir, inPath, svg, render, texts, measure, layout string) (cadVerdict, error) {
+func (c CADConverter) dxfStage(ctx context.Context, jobDir, inPath, svg, render, texts, measure, layout string, frame ...float64) (cadVerdict, error) {
 	x, err := c.cadDrawStage(jobDir, cadDXFReadOnly, cadDXFEngines)
 	if err != nil {
 		return cadVerdict{}, err
@@ -405,6 +405,12 @@ func (c CADConverter) dxfStage(ctx context.Context, jobDir, inPath, svg, render,
 	}
 	if layout != "" {
 		args = append(args, "--layout="+layout)
+	}
+	if len(frame) != 0 {
+		args = append(args, "--shared-frame")
+		for _, n := range frame {
+			args = append(args, strconv.FormatFloat(n, 'f', -1, 64))
+		}
 	}
 	args = append(args, inPath, svg)
 	out, cpu, err := x.runBounded(stageCtx, cadOutputLimit, "cad-dxf", args...)

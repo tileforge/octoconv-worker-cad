@@ -347,7 +347,7 @@ def padded_frame(frame, BoundingBox2d):
     return BoundingBox2d([(cx - w / 2.0, cy - h / 2.0), (cx + w / 2.0, cy + h / 2.0)]), w, h
 
 
-def draw(doc, max_drawn, state, layout_name=""):
+def draw(doc, max_drawn, state, layout_name="", shared_frame=None):
     from ezdxf.addons.drawing import Frontend, RenderContext, config, layout, svg
     from ezdxf.addons.drawing.frontend import UniversalFrontend, _draw_entities
     from ezdxf.addons.drawing.pipeline import RenderPipeline2d, prepare_string_for_rendering
@@ -644,6 +644,9 @@ def draw(doc, max_drawn, state, layout_name=""):
     if not (frame.size.x > 0.0 or frame.size.y > 0.0):
         raise Outcome("empty", "zero_extent", EXIT_EMPTY)
     drawn_box = ((frame.extmin.x, frame.extmin.y), (frame.extmax.x, frame.extmax.y))
+    if shared_frame is not None:
+        x0, y0, x1, y1 = shared_frame
+        frame.extend((Vec2(x0, y0), Vec2(x1, y1)))
     frame, fw, fh = padded_frame(frame, BoundingBox2d)
 
     if infinite:
@@ -762,7 +765,7 @@ def run(args, state):
     doc = read_document(args.src, state)
     from ezdxf.fonts.font_manager import FontNotFoundError
     try:
-        root, drawn_box, emitted = draw(doc, args.max_drawn_entities, state, args.layout)
+        root, drawn_box, emitted = draw(doc, args.max_drawn_entities, state, args.layout, args.shared_frame)
     except Outcome:
         raise
     except DrawnOverCap:
@@ -786,6 +789,7 @@ def main():
     ap.add_argument("--texts", required=True)
     ap.add_argument("--render-svg", required=True)
     ap.add_argument("--measure", default="")
+    ap.add_argument("--shared-frame", type=float, nargs=4)
     ap.add_argument("--layout", default="")
     ap.add_argument("src")
     ap.add_argument("svg")

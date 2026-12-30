@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	compareOperation  = "compare"
-	compareCapability = "octoconv.compare.cad"
+	compareOperation         = "compare"
+	drawingCompareCapability = "octoconv.compare.caddraw"
+	compareCapability        = "octoconv.compare.cad"
 )
 
 func (a assignmentJSON) validatedOutputs(operation string) ([]fileLinkJSON, bool) {
@@ -28,41 +29,71 @@ func (a assignmentJSON) validatedOutputs(operation string) ([]fileLinkJSON, bool
 		}
 		return []fileLinkJSON{primary}, true
 	}
-	if a.CapabilityID != compareCapability || a.CapabilityVersion != 1 || len(a.Inputs) != 2 || len(a.Outputs) != 3 {
+	if a.CapabilityVersion != 1 || len(a.Inputs) != 2 || len(a.Outputs) != 3 {
+		return nil, false
+	}
+	source, target := "step", "glb"
+	if a.CapabilityID == drawingCompareCapability {
+		source, target = a.Inputs[0].Format, "png"
+		if source != "pdf" && source != "dxf" {
+			return nil, false
+		}
+	} else if a.CapabilityID != compareCapability {
 		return nil, false
 	}
 	for i, link := range a.Inputs {
-		if link.Role != "source" || link.Ordinal != i || link.Format != "step" || link.Href == "" {
+		if link.Role != "source" || link.Ordinal != i || link.Format != source || link.Href == "" {
 			return nil, false
 		}
 	}
 	for i, link := range a.Outputs {
-		if link.Role != [3]string{"primary", "report", "preview"}[i] || link.Ordinal != i || link.Format != [3]string{"glb", "json", "png"}[i] || link.Href == "" {
+		if link.Role != [3]string{"primary", "report", "preview"}[i] || link.Ordinal != i || link.Format != [3]string{target, "json", "png"}[i] || link.Href == "" {
 			return nil, false
 		}
 	}
 	return a.Outputs, true
 }
 
-func compareOptions(raw []byte) (map[string]any, error) {
+func compareOptions(raw []byte) (map[string]any, error) { return parseDiffOptions(raw, false) }
+
+func parseDiffOptions(raw []byte, pdf bool) (map[string]any, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	invalid := errors.New("expected optional boolean align")
+	invalid := errors.New("invalid comparison options")
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if t, _ := d.Token(); !json.Valid(raw) || t != json.Delim('{') {
 		return nil, invalid
 	}
-	if !d.More() {
-		return nil, nil
+	var opts map[string]any
+	for d.More() {
+		key, _ := d.Token()
+		name, ok := key.(string)
+		if !ok || opts[name] != nil {
+			return nil, invalid
+		}
+		if opts == nil {
+			opts = make(map[string]any)
+		}
+		switch name {
+		case "align":
+			value, _ := d.Token()
+			flag, ok := value.(bool)
+			if !ok {
+				return nil, invalid
+			}
+			opts[name] = flag
+		case "page", "revision_page":
+			var page int
+			if !pdf || d.Decode(&page) != nil || page < 1 || page > 1000 {
+				return nil, invalid
+			}
+			opts[name] = page
+		default:
+			return nil, invalid
+		}
 	}
-	name, _ := d.Token()
-	value, _ := d.Token()
-	align, ok := value.(bool)
-	if name != "align" || !ok || d.More() {
-		return nil, invalid
-	}
-	return map[string]any{"align": align}, nil
+	return opts, nil
 }
 
 func (c *protocolClient) compare(ctx context.Context, a assignmentJSON, before []byte, align bool) ([][]byte, error) {
@@ -129,4 +160,30 @@ func validDiffPreview(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+func (c *protocolClient) compareDrawings(ctx context.Context, a assignmentJSON, before []byte, opts map[string]any) ([][]byte, error) {
+	if len(before) >= convert.MaxDrawingPairBytes {
+		return nil, convert.ErrCADInputTooLarge
+	}
+	after, err := c.getFile(ctx, a.Inputs[1].Href)
+	if err != nil {
+		return nil, err
+	}
+	page, _ := opts["page"].(int)
+	revision, _ := opts["revision_page"].(int)
+	bodies, err := c.drawingDiff.CompareDrawings(ctx, a.Inputs[0].Format, [2][]byte{before, after}, convert.DrawingOptions{Align: opts["align"] == true, Page: page, RevisionPage: revision})
+	if err != nil {
+		return nil, err
+	}
+	for i, data := range bodies {
+		limit := [3]int64{16 << 20, 1 << 20, 8 << 20}[i]
+		if a.Limits.MaxOutputBytes > 0 {
+			limit = min(limit, a.Limits.MaxOutputBytes)
+		}
+		if int64(len(data)) > limit {
+			return nil, convert.ErrCADRenderRejected
+		}
+	}
+	return bodies, nil
 }

@@ -134,7 +134,7 @@ func manifestOperation(manifest []byte) (string, error) {
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
-	if capability.ID == compareCapability && capability.Version == 1 && legacy.Operation == compareOperation {
+	if (capability.ID == compareCapability || capability.ID == drawingCompareCapability) && capability.Version == 1 && legacy.Operation == compareOperation {
 		return legacy.Operation, nil
 	}
 	if legacy.Operation != convert.OperationConvert && legacy.Operation != convert.OperationRender {
@@ -199,6 +199,7 @@ func loadProtocolDial() (protocolDial, error) {
 }
 
 type protocolClient struct {
+	drawingDiff  *convert.CADConverter
 	diff         *convert.CADConverter
 	previews     *convert.STEPPreviewCache
 	core         *url.URL
@@ -679,7 +680,7 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		return errors.New("assignment")
 	}
 	outputs, ok := asgn.validatedOutputs(c.operation)
-	if !ok {
+	if !ok || c.operation == compareOperation && (asgn.CapabilityID == drawingCompareCapability) != (c.drawingDiff != nil) {
 		return c.fail(ctx, asgn, "engine_error", "assignment")
 	}
 	in, out := asgn.Inputs[0], outputs[0]
@@ -762,7 +763,9 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		defer previews.cleanup()
 	}
 	var bodies [][]byte
-	if c.operation == compareOperation {
+	if c.operation == compareOperation && asgn.CapabilityID == drawingCompareCapability {
+		bodies, err = c.compareDrawings(engineCtx, asgn, src, opts)
+	} else if c.operation == compareOperation {
 		bodies, err = c.compare(engineCtx, asgn, src, opts["align"] == true)
 	} else {
 		var produced, measured []byte
@@ -879,7 +882,7 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
 	if operation == compareOperation {
-		return compareOptions(a.Parameters)
+		return parseDiffOptions(a.Parameters, a.CapabilityID == drawingCompareCapability && from == "pdf")
 	}
 	// Earlier model manifests and the drawing and conversion workers consume no parameters.
 	if operation != convert.OperationRender || a.CapabilityID != "octoconv.render.cad" || a.CapabilityVersion == 1 {
