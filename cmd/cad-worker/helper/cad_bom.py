@@ -269,6 +269,16 @@ def from_session(session, count):
     return extract(doc, shape)
 
 
+def changed_fields(a, b):
+    fields = [k for k in ("quantity", "name", "material") if a[k] != b[k]]
+    for k in ("density_kg_m3", "mass_kg"):
+        if a[k] != b[k] and (
+            a[k] is None or b[k] is None or not math.isclose(a[k], b[k], rel_tol=1e-6, abs_tol=1e-10)
+        ):
+            fields.append(k)
+    return fields
+
+
 def compare(before, after):
     for side in (before, after):
         if side.get("status") != "ok":
@@ -283,7 +293,9 @@ def compare(before, after):
             key = ("number", row["number"]) if row["number"] else ("name", row["name"])
             if not key[1]:
                 key = ("geometry", row["geometry_key"])
-            result[key].append(i)
+            # Equal quantities alone do not identify an unnamed multi-solid part.
+            if key[1]:
+                result[key].append(i)
         return result
 
     left, right = keys(old["parts"]), keys(new["parts"])
@@ -292,12 +304,18 @@ def compare(before, after):
         candidates = set(right.get(key, ()))
         # Distinct definitions can share a designation. First cancel equal
         # rows as a multiset, independent of traversal order.
-        for i in indexes:
-            for j in sorted(candidates):
-                if old["parts"][i] == new["parts"][j]:
-                    pairs[i] = j
-                    candidates.remove(j)
-                    break
+        for exact in (True, False):
+            for i in indexes:
+                if i in pairs:
+                    continue
+                a = old["parts"][i]
+                for j in sorted(candidates):
+                    b = new["parts"][j]
+                    equal = (a == b) if exact else not changed_fields(a, b)
+                    if equal:
+                        pairs[i] = j
+                        candidates.remove(j)
+                        break
         missing = [i for i in indexes if i not in pairs]
         if key[1] and len(missing) == len(candidates) == 1:
             pairs[missing[0]] = candidates.pop()
@@ -308,12 +326,7 @@ def compare(before, after):
             continue
         j = pairs[i]
         b = new["parts"][j]
-        fields = [k for k in ("quantity", "name", "material") if a[k] != b[k]]
-        for k in ("density_kg_m3", "mass_kg"):
-            if a[k] != b[k] and (
-                a[k] is None or b[k] is None or not math.isclose(a[k], b[k], rel_tol=1e-6, abs_tol=1e-10)
-            ):
-                fields.append(k)
+        fields = changed_fields(a, b)
         if fields:
             edits.append({"before": i, "after": j, "fields": fields})
     matched = set(pairs.values())

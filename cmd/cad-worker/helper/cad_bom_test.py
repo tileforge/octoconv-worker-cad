@@ -113,6 +113,13 @@ def check():
         assert not bom.compare(snapshot(steel, iron), snapshot(iron, steel))["changes"]
         edits = bom.compare(snapshot(steel, iron), snapshot(iron, dict(steel, quantity=3)))["changes"]
         assert edits == [{"before": 0, "after": 1, "fields": ["quantity"]}]
+        rounded = snapshot(
+            dict(iron, mass_kg=iron["mass_kg"] + 1e-9), dict(steel, mass_kg=steel["mass_kg"] - 1e-9)
+        )
+        assert not bom.compare(snapshot(steel, iron), rounded)["changes"]
+        unidentified = dict(steel, name=None, number=None, geometry_key=None, mass_kg=None)
+        unknown = bom.compare(snapshot(unidentified), snapshot(unidentified))
+        assert [row["fields"] for row in unknown["changes"]] == [["removed"], ["added"]]
         fixture(q, reverse=True)
         same = compare(p, q, False)[0]["bom"]
         assert not same["changes"]
