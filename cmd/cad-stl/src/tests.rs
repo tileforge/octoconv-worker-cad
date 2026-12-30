@@ -165,3 +165,107 @@ fn multiline_solid_names_never_define_facets() {
         assert_eq!(read::read(Cursor::new(text), 1024, 1).unwrap().len(), 1);
     }
 }
+
+#[test]
+fn repair_cleans_faces_preserves_vertices_and_writes_normals() {
+    let mut faces = tetra();
+    let mut repeated = faces[0];
+    repeated.swap(1, 2);
+    faces.push(repeated);
+    faces.push([[0.; 3], [1.; 3], [2.; 3]]);
+    faces[2].swap(1, 2);
+    let report = repair::repair(&mut faces, false, 100).unwrap();
+    assert_eq!(faces, tetra());
+    assert_eq!(report["before"]["triangles"], 6);
+    assert_eq!(report["removed_duplicates"], 1);
+    assert_eq!(report["removed_degenerate"], 1);
+    assert_eq!(report["flipped_faces"], 1);
+    assert_eq!(report["review_required"], false);
+    assert_eq!(report["after"]["triangles"], 4);
+    let mut out = Vec::new();
+    repair::write_stl(&mut out, &faces).unwrap();
+    assert_eq!(f32::from_le_bytes(out[92..96].try_into().unwrap()), -1.);
+    let mut reread = read::read(Cursor::new(out), 1000, 4).unwrap();
+    assert_eq!(reread, tetra());
+    let again = repair::repair(&mut reread, false, 4).unwrap();
+    assert_eq!(again["flipped_faces"], 0);
+    assert_eq!(again["before"], again["after"]);
+}
+#[test]
+fn repair_flips_one_inverted_shell_but_preserves_nested_cavities() {
+    let mut inverted = tetra();
+    for f in &mut inverted {
+        f.swap(1, 2)
+    }
+    let mut nested = tetra();
+    for mut f in inverted.clone() {
+        for v in f.as_flattened_mut() {
+            *v = *v * 0.25 + 0.1;
+        }
+        nested.push(f);
+    }
+    let report = repair::repair(&mut inverted, false, 10).unwrap();
+    assert_eq!(inverted, tetra());
+    assert_eq!(report["flipped_faces"], 4);
+    let report = repair::repair(&mut nested, false, 10).unwrap();
+    assert_eq!(report["flipped_faces"], 0);
+    assert_eq!(report["after"]["null_reason"], "stl_ambiguous_shells");
+    assert_eq!(report["review_required"], true);
+}
+#[test]
+fn repair_preserves_open_boundaries_unless_requested() {
+    let mut faces = tetra();
+    faces.pop();
+    let report = repair::repair(&mut faces, false, 4).unwrap();
+    assert_eq!(report["review_required"], true);
+    assert_eq!(report["after"]["open_edges"], 3);
+    assert_eq!(report["filled_holes"], 0);
+    assert!(matches!(
+        repair::repair(&mut faces, true, 3),
+        Err(Error::Limit(4))
+    ));
+    let report = repair::repair(&mut faces, true, 4).unwrap();
+    assert_eq!(report["review_required"], false);
+    assert_eq!(report["filled_holes"], 1);
+    assert_eq!(report["after"]["open_edges"], 0);
+    let mut isolated = vec![tetra()[0]];
+    let report = repair::repair(&mut isolated, true, 10).unwrap();
+    assert_eq!(report["filled_holes"], 0);
+    assert_eq!(report["review_required"], true);
+}
+#[test]
+fn repair_refuses_ambiguous_or_collapsed_geometry() {
+    let mut faces = tetra();
+    faces.push([[0.; 3], [1., 0., 0.], [0., 0., 2.]]);
+    let original = faces.clone();
+    let report = repair::repair(&mut faces, true, 10).unwrap();
+    assert_eq!(faces, original);
+    assert_eq!(report["after"]["non_manifold_edges"], 1);
+    assert_eq!(report["review_required"], true);
+    assert!(matches!(
+        repair::repair(&mut vec![[[0.; 3]; 3]], false, 10),
+        Err(Error::Empty)
+    ));
+    let mut tiny = vec![[[1., 0., 0.], [1.000000001, 0., 0.], [0., 1., 0.]]];
+    assert!(matches!(
+        repair::repair(&mut tiny, false, 10),
+        Err(Error::Malformed)
+    ));
+}
+
+#[test]
+fn repair_does_not_cap_a_four_vertex_loop_or_count_new_faces_as_edits() {
+    let mut tetra = tetra();
+    tetra.pop();
+    let r = repair::repair(&mut tetra, true, 4).unwrap();
+    assert_eq!(r["filled_holes"], 1);
+    assert_eq!(r["flipped_faces"], 0);
+    let a = [0., 0., 0.];
+    let b = [1., 0., 0.];
+    let c = [1., 1., 0.];
+    let d = [0., 1., 0.];
+    let mut square = vec![[a, b, c], [c, d, a]];
+    let r = repair::repair(&mut square, true, 100).unwrap();
+    assert_eq!(r["filled_holes"], 0);
+    assert_eq!(r["after"]["open_edges"], 4);
+}

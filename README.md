@@ -124,6 +124,31 @@ contain CAD history. Up to 128 of these features per revision share the
 existing analysis budget. Check `machining_status` before using counts.
 Older files can omit these fields.
 
+## Repair an STL mesh
+
+Enable the optional `cad-repair` profile and send one ASCII or binary STL.
+
+```sh
+curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=repair -F target=stl \
+  -F file=@part.stl "$OCTOCONV_URL/v1/jobs"
+```
+
+The worker writes a separate binary STL and JSON report. It removes
+zero-area triangles and exact duplicates, corrects inconsistent winding
+where possible and recomputes normals. A single closed shell is oriented
+outward. Multiple shells can represent cavities, so review mixed winding.
+
+By default, openings remain open. Add `-F 'opts={"fill_holes":true}'` to
+cap isolated triangular boundaries. This can close intentional openings.
+The report lists the counts before and after repair. Inspect
+`review_required` and `after.null_reason` before relying on the volume.
+The check does not detect self-intersections or certify printability.
+
+Both meshes are limited to 1,000,000 triangles. Coordinates are stored as
+float32 in the result. The worker rejects a conversion that would merge
+distinct vertices or collapse a face. STL labels and custom attributes
+are omitted. The original upload remains subject to Core retention rules.
+
 ## Compare drawings
 
 Enable the optional `caddraw-diff` profile from `Dockerfile.drawing`.
