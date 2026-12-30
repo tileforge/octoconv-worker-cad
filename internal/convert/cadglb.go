@@ -89,9 +89,12 @@ func (m modelMesh) writeGLB(ctx context.Context, path, format string) error {
 	if m.vertices == 2 {
 		mode = 1
 	}
-	header, err := glbHeader(parts, format, stride, mode, size, m.originMM, m.features)
+	header, err := glbHeader(parts, format, stride, mode, size, m.originMM, m.features, m.bom)
+	if err == nil && len(m.bom) > 0 && (28+len(header)+size > maxModelBytes || len(header) > 4<<20) {
+		header, err = glbHeader(parts, format, stride, mode, size, m.originMM, m.features, nil)
+	}
 	if err == nil && len(m.features) > 0 && (28+len(header)+size > maxModelBytes || len(header) > 4<<20) {
-		header, err = glbHeader(parts, format, stride, mode, size, m.originMM, nil)
+		header, err = glbHeader(parts, format, stride, mode, size, m.originMM, nil, nil)
 	}
 	if err != nil {
 		return err
@@ -107,7 +110,7 @@ func linearByte(s byte) byte {
 	return byte(math.Round(math.Pow((c+0.055)/1.055, 2.4) * 255))
 }
 
-func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin [3]float64, features json.RawMessage) ([]byte, error) {
+func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin [3]float64, features, bom json.RawMessage) ([]byte, error) {
 	type obj = map[string]any
 	var nodes, meshes, views, accessors []obj
 	var roots []int
@@ -140,6 +143,9 @@ func glbHeader(parts []*modelPart, format string, stride, mode, size int, origin
 		meshes = append(meshes, obj{"primitives": []obj{{"attributes": attributes, "mode": mode, "material": material}}})
 	}
 	extras := obj{"source": format, "stlAssumeMM": format == "stl"}
+	if len(bom) > 0 && len(bom) <= 256<<10 {
+		extras["bom"] = bom
+	}
 	if len(features) > 0 && len(features) <= 256<<10 {
 		extras["features"] = features
 		extras["mesh_origin_mm"] = origin

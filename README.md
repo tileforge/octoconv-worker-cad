@@ -54,6 +54,29 @@ The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews
 and `operation=convert` for exports.
 
+## STEP bill of materials
+
+Open a STEP file with `operation=convert` and `target=glb`. The optional
+`asset.extras.bom` contains an XDE occurrence tree and a grouped parts list.
+An occurrence can own several GLB bodies. Shared subassemblies count once
+per placement, including the parts nested under them. Single-model body
+references use the one-based `Body N` names in the GLB.
+
+`operation=compare` includes both lists and quantity, material and mass
+changes in the GLB and JSON report. It compares the parts list independently
+of the geometric layers. The original part IDs do not address the fused
+comparison meshes.
+
+The worker reads STEP product numbers, names and material assignments.
+Mass in kg requires an explicit positive density and a validated closed
+single solid. Missing data stays null. A nonempty `geometry_key` indicates
+approximate matching of anonymous parts by measurements. Check these
+matches when handedness or tight tolerances matter.
+
+A bounded reader limits XDE traversal to 512 solids, 1,024 occurrences,
+32 levels and 256 KiB of metadata. Older files and outputs near size
+limits may omit the inventory.
+
 ## Inspect holes and edge chamfers
 
 A STEP to GLB export includes `asset.extras.features`. The worker reads the

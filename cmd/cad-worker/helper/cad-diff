@@ -8,6 +8,7 @@ import sys
 from typing import NamedTuple
 
 import cad_holes
+import cad_bom
 import numpy as np
 
 from OCP.BRep import BRep_Tool
@@ -93,7 +94,7 @@ def check_import(checks):
         checks.Next()
 
 
-def read_step(filename) -> Revision:
+def read_step(filename, on_loaded=None) -> Revision:
     reader = STEPControl_Reader()
     if not Interface_Static.SetCVal_s("xstep.cascade.unit", "MM"):
         raise RuntimeError("unit configuration")
@@ -114,6 +115,8 @@ def read_step(filename) -> Revision:
         raise OverflowError()
     if not solids or TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More():
         raise UnsupportedPart("expected closed solids without loose faces")
+    if on_loaded is not None:
+        on_loaded(reader.WS(), len(solids))
     auxiliary = any(TopExp_Explorer(shape, kind, TopAbs_SOLID).More()
                     for kind in (TopAbs_EDGE, TopAbs_VERTEX))
     try:
@@ -420,7 +423,33 @@ def preview(surfaces, path):
 
 
 def compare(before, after, automatic, render=None):
-    original, revision = read_step(before), read_step(after)
+    tasks = []
+
+    def start_bom(session, count):
+        tasks.append(cad_holes.HoleTask(lambda: cad_bom.from_session(session, count)))
+
+    try:
+        original = read_step(before, start_bom)
+        revision = read_step(after, start_bom)
+        report, layers = compare_geometry(original, revision, automatic, render)
+        try:
+            bom = cad_bom.compare(tasks[0].result(), tasks[1].result())
+            raw = json.dumps(bom, separators=(",", ":"), allow_nan=False)
+            if len(raw) <= cad_holes.MAX_RESULT:
+                report["bom"] = bom
+            else:
+                report["bom"] = {"version": 1, "status": "limit"}
+        except Exception:
+            report["bom"] = {"version": 1, "status": "unavailable"}
+        if len(json.dumps(report, separators=(",", ":"))) > 1 << 20:
+            del report["bom"]
+        return report, layers
+    finally:
+        for task in tasks:
+            task.close()
+
+
+def compare_geometry(original, revision, automatic, render):
     a, base = original.material, original.report
     b, new = revision.material, revision.report
     rot, offset = np.eye(3), np.zeros(3)
