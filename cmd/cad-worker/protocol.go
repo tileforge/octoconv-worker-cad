@@ -134,6 +134,9 @@ func manifestOperation(manifest []byte) (string, error) {
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
+	if capability.ID == drawingCapability && capability.Version == 1 && legacy.Operation == drawingOperation {
+		return legacy.Operation, nil
+	}
 	if capability.ID == repairCapability && capability.Version == 1 && legacy.Operation == repairOperation {
 		return legacy.Operation, nil
 	}
@@ -766,7 +769,23 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		defer previews.cleanup()
 	}
 	var bodies [][]byte
-	if c.operation == repairOperation {
+	if c.operation == drawingOperation {
+		if c.diff == nil {
+			return c.fail(ctx, asgn, "engine_error", "CAD model stack required")
+		}
+		bodies, err = c.diff.DrawingSheet(engineCtx, in.Format, out.Format, src, opts)
+		if err == nil {
+			for i, b := range bodies {
+				limit := [2]int64{16 << 20, 1 << 20}[i]
+				if asgn.Limits.MaxOutputBytes > 0 {
+					limit = min(limit, asgn.Limits.MaxOutputBytes)
+				}
+				if int64(len(b)) > limit {
+					err = errOutputTooLarge
+				}
+			}
+		}
+	} else if c.operation == repairOperation {
 		bodies, err = c.repair(engineCtx, src, opts["fill_holes"] == true, asgn.Limits.MaxOutputBytes)
 	} else if c.operation == compareOperation && asgn.CapabilityID == drawingCompareCapability {
 		bodies, err = c.compareDrawings(engineCtx, asgn, src, opts)
@@ -886,6 +905,9 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 }
 
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
+	if operation == drawingOperation {
+		return drawingOptions(from, a.Parameters)
+	}
 	if operation == repairOperation {
 		return repairOptions(a.Parameters)
 	}
@@ -1262,7 +1284,7 @@ func protocolFailureCode(operation, code string) string {
 	case "timeout", "engine_error", "invalid_options":
 		return code
 	case "cad_unreadable", "cad_too_complex", "cad_empty_result", "input_too_large":
-		if operation == compareOperation || operation == repairOperation {
+		if operation == compareOperation || operation == repairOperation || operation == drawingOperation {
 			return code
 		}
 	}

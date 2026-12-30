@@ -19,6 +19,9 @@ const (
 )
 
 func (a assignmentJSON) validatedOutputs(operation string) ([]fileLinkJSON, bool) {
+	if operation == drawingOperation {
+		return a.drawingOutputs()
+	}
 	if operation == repairOperation {
 		return a.repairOutputs()
 	}

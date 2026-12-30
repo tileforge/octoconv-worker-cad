@@ -1,0 +1,27 @@
+{
+  "capabilities": [{
+    "id": "octoconv.drawing.cad",
+    "version": 1,
+    "legacy": {"operation":"drawing","engine":"cad"},
+    "client_operation": "drawing",
+    "inputs": [{"role":"source","min":1,"max":1}],
+    "outputs": [
+      {"role":"primary","min":1,"max":1},
+      {"role":"report","min":1,"max":1}
+    ],
+    "parameter_schema": {
+      "type":"object","additionalProperties":false,
+      "properties":{
+        "sheet":{"type":"string","enum":["a3","a4"]},
+        "projection":{"type":"string","enum":["first_angle","third_angle"]},
+        "hidden_lines":{"type":"boolean"},
+        "assume_unit":{"type":"string","enum":["mm","cm","m","inch","foot","micrometre"]}
+      }
+    },
+    "formats":[
+      {"from":"step","to":"pdf"},{"from":"step","to":"svg"},
+      {"from":"iges","to":"pdf"},{"from":"iges","to":"svg"},
+      {"from":"stl","to":"pdf"},{"from":"stl","to":"svg"}
+    ]
+  }]
+}
