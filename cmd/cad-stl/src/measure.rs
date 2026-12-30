@@ -1,7 +1,7 @@
 use crate::{Point, Triangle};
 use serde_json::{json, Value};
 
-fn vertex_ids(points: &[Point]) -> Vec<u32> {
+pub(super) fn vertex_ids(points: &[Point]) -> Vec<u32> {
     // All coordinates are finite. Exact equality also merges +0 and -0.
     // Two compact index arrays bound memory even for entirely unique points.
     let mut order: Vec<_> = (0..points.len() as u32).collect();
@@ -79,15 +79,15 @@ fn shells(triangles: &[Triangle], findings: &mut Vec<&'static str>) -> Option<Ve
     (!degenerate && findings.is_empty()).then_some(parent)
 }
 
-fn sub(a: Point, b: Point) -> Point {
+pub(super) fn sub(a: Point, b: Point) -> Point {
     std::array::from_fn(|i| a[i] - b[i])
 }
 
-fn dot(a: Point, b: Point) -> f64 {
+pub(super) fn dot(a: Point, b: Point) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-fn cross(a: Point, b: Point) -> Point {
+pub(super) fn cross(a: Point, b: Point) -> Point {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],

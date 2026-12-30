@@ -134,6 +134,9 @@ func manifestOperation(manifest []byte) (string, error) {
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
+	if capability.ID == repairCapability && capability.Version == 1 && legacy.Operation == repairOperation {
+		return legacy.Operation, nil
+	}
 	if (capability.ID == compareCapability || capability.ID == drawingCompareCapability) && capability.Version == 1 && legacy.Operation == compareOperation {
 		return legacy.Operation, nil
 	}
@@ -763,7 +766,9 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 		defer previews.cleanup()
 	}
 	var bodies [][]byte
-	if c.operation == compareOperation && asgn.CapabilityID == drawingCompareCapability {
+	if c.operation == repairOperation {
+		bodies, err = c.repair(engineCtx, src, opts["fill_holes"] == true, asgn.Limits.MaxOutputBytes)
+	} else if c.operation == compareOperation && asgn.CapabilityID == drawingCompareCapability {
 		bodies, err = c.compareDrawings(engineCtx, asgn, src, opts)
 	} else if c.operation == compareOperation {
 		bodies, err = c.compare(engineCtx, asgn, src, opts["align"] == true)
@@ -881,6 +886,9 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 }
 
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
+	if operation == repairOperation {
+		return repairOptions(a.Parameters)
+	}
 	if operation == compareOperation {
 		return parseDiffOptions(a.Parameters, a.CapabilityID == drawingCompareCapability && from == "pdf")
 	}
@@ -1254,7 +1262,7 @@ func protocolFailureCode(operation, code string) string {
 	case "timeout", "engine_error", "invalid_options":
 		return code
 	case "cad_unreadable", "cad_too_complex", "cad_empty_result", "input_too_large":
-		if operation == compareOperation {
+		if operation == compareOperation || operation == repairOperation {
 			return code
 		}
 	}

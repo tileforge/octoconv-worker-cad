@@ -3,6 +3,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 #[derive(Debug)]
 pub enum Error {
+    Empty,
     Malformed,
     Limit(usize),
     Io(io::Error),

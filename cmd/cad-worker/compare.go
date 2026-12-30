@@ -19,6 +19,9 @@ const (
 )
 
 func (a assignmentJSON) validatedOutputs(operation string) ([]fileLinkJSON, bool) {
+	if operation == repairOperation {
+		return a.repairOutputs()
+	}
 	if operation != compareOperation {
 		primary, measure, ok := assignmentOutputs(a.Outputs)
 		if !ok || !oneLink(a.Inputs, "source") || (measure != nil && operation != convert.OperationRender) {
