@@ -70,6 +70,7 @@ var cadDXFReadOnly = []string{
 	"/usr/local/lib/libpython3.12.so.1.0",
 	"/usr/local/lib/python3.12",
 	"/usr/share/fonts",
+	"/usr/share/poppler", // Debian font CMap links used during ezdxf font discovery.
 }
 
 var cadDXFEngines = []string{"cad-dxf"}

@@ -58,3 +58,45 @@ func TestCompareAssignment(t *testing.T) {
 		t.Fatal(opts, err)
 	}
 }
+
+func TestCompareDrawingAssignment(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../schema/manifest-caddraw-diff.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := manifestOperation(raw)
+	if err != nil || op != compareOperation {
+		t.Fatal(err)
+	}
+	a := assignmentJSON{CapabilityID: drawingCompareCapability, CapabilityVersion: 1, Inputs: []fileLinkJSON{
+		{Role: "source", Format: "pdf", Href: "https://files/x"}, {Role: "source", Format: "pdf", Ordinal: 1, Href: "https://files/y"}},
+		Outputs: []fileLinkJSON{{Role: "primary", Format: "png", Href: "https://files/diff"}, {Role: "report", Ordinal: 1, Format: "json", Href: "https://files/report"}, {Role: "preview", Ordinal: 2, Format: "png", Href: "https://files/pair"}}}
+	if _, ok := a.validatedOutputs(op); !ok {
+		t.Fatal("pdf")
+	}
+	a.Inputs[1].Format = "dxf"
+	if _, ok := a.validatedOutputs(op); ok {
+		t.Fatal("mixed revisions")
+	}
+	a.Inputs[0].Format = "dxf"
+	if _, ok := a.validatedOutputs(op); !ok {
+		t.Fatal("dxf")
+	}
+	a.CapabilityID = compareCapability
+	if _, ok := a.validatedOutputs(op); ok {
+		t.Fatal("wrong worker")
+	}
+	for _, invalid := range []string{`{"page":0}`, `{"revision_page":1001}`, `{"align":null}`, `{"page":1,"page":1}`, `{"page":1.5}`, `{"page":true}`} {
+		if _, err := parseDiffOptions([]byte(invalid), true); err == nil {
+			t.Error(invalid)
+		}
+	}
+	raw = []byte(`{"page":2,"revision_page":1,"align":true}`)
+	if opts, err := parseDiffOptions(raw, true); err != nil || opts["page"] != 2 || opts["revision_page"] != 1 || opts["align"] != true {
+		t.Fatal(opts, err)
+	}
+	if _, err := parseDiffOptions(raw, false); err == nil {
+		t.Fatal("page accepted for a model")
+	}
+}

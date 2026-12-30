@@ -16,7 +16,7 @@ RUN cargo build --locked --release
 FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS engine
 ENV DEBIAN_FRONTEND=noninteractive CAD_STACK=drawing
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 librsvg2-bin fonts-dejavu-core ca-certificates \
+ && apt-get install -y --no-install-recommends python3 poppler-utils poppler-data librsvg2-bin fonts-dejavu-core ca-certificates \
       libexpat1 libffi8 libssl3 zlib1g libbz2-1.0 liblzma5 libuuid1 \
       libncursesw6 libreadline8 libsqlite3-0 \
  && rm -rf /var/lib/apt/lists/*

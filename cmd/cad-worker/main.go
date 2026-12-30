@@ -79,6 +79,7 @@ func main() {
 		convert.Default.Replace(conv)
 		convert.Default.Replace(convert.CADRenderConverter{CADConverter: conv})
 	} else {
+		client.drawingDiff = &conv
 		convert.Default.Replace(convert.CADDXFConverter{CADConverter: conv})
 		convert.Default.Replace(convert.CADDXFRenderConverter{CADConverter: conv})
 	}

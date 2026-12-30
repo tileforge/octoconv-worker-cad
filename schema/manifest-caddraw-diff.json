@@ -1,0 +1,18 @@
+{
+  "capabilities": [{
+    "id": "octoconv.compare.caddraw",
+    "version": 1,
+    "legacy": {"operation": "compare", "engine": "cad"},
+    "client_operation": "compare",
+    "inputs": [{"role":"source","min":2,"max":2}],
+    "outputs": [
+      {"role":"primary","min":1,"max":1},
+      {"role":"report","min":1,"max":1},
+      {"role":"preview","min":1,"max":1}
+    ],
+    "parameter_schema": {"type":"object","additionalProperties":false,"properties":{"align":{"type":"boolean"},
+      "page":{"type":"integer","minimum":1,"maximum":1000},
+      "revision_page":{"type":"integer","minimum":1,"maximum":1000}}},
+    "formats": [{"from":"pdf","to":"png"},{"from":"dxf","to":"png"}]
+  }]
+}

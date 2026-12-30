@@ -124,6 +124,29 @@ contain CAD history. Up to 128 of these features per revision share the
 existing analysis budget. Check `machining_status` before using counts.
 Older files can omit these fields.
 
+## Compare drawings
+
+Enable the optional `caddraw-diff` profile from `Dockerfile.drawing`.
+Send two PDFs or two DXFs, original first, up to 50 MiB combined.
+
+```sh
+curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=compare -F target=png \
+  -F file=@before.pdf -F file=@after.pdf -F 'opts={"page":1,"revision_page":2}' \
+  "$OCTOCONV_URL/v1/jobs"
+```
+
+PDF uses a shared DPI and the upper-left corner of each page.
+Page numbers start at 1 and go up to 1000. The revision defaults to the
+same page. DXF compares model space in a common frame, with matching units.
+Omit page options for DXF.
+
+The primary PNG marks additions in green and removals in red. The preview
+places both grayscale revisions side by side. The JSON report records ink
+counts, image dimensions and translation in pixels. Set `align` to `true`
+to try a translation and tolerate a one-pixel edge difference.
+The longest side is at most 1920 pixels. Review small or color-only
+changes in the source files.
+
 ## Compare STEP revisions
 
 Enable the optional `cad-diff` profile. Send two STEP or STP files in order, original
