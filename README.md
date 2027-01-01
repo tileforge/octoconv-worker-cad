@@ -1,8 +1,7 @@
 # 🐙 OctoConv CAD Worker
 
 Render 3D parts with dimensions and download their measurements as JSON.
-This [OctoConv](https://github.com/tileforge/octoconv) worker also exports
-STEP and IGES to STL, creates interactive GLB models and converts CAD drawings to SVG, PDF or PNG.
+Export models to STL or GLB and convert drawings to SVG, PDF or PNG.
 
 <p align="center">
   <picture>
@@ -12,9 +11,41 @@ STEP and IGES to STL, creates interactive GLB models and converts CAD drawings t
   </picture>
 </p>
 
-[Quick start](#quick-start) · [Formats](#capabilities-and-formats) ·
-[Preview options](docs/previews.md) · [Worker setup](docs/worker.md) ·
-[Standalone](#standalone-deployment)
+[Quick start](#quick-start) · [Gallery](#3d-previews) · [Deployment](#standalone-deployment) ·
+[Formats](#capabilities-and-formats) · [Worker setup](docs/worker.md) · [Manifests](schema/)
+
+## Quick start
+
+For a local preview you need **Go 1.27.3+** and **Docker** with a Linux host
+or VM that supports Landlock. The demo runs the model engine through
+[`cadbench`](benchmarks/cad/README.md) without an OctoConv server.
+
+Run this in Bash from the repository root to render the
+[sample STEP file](internal/convert/testdata/cad/synthetic/units_inch.step).
+
+```bash
+docker build --target engine -t octoconv-cad-worker:demo .
+demo="$(mktemp -d)"
+arch="$(docker image inspect octoconv-cad-worker:demo --format '{{.Architecture}}')"
+CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$demo/cadbench" ./benchmarks/cad
+mkdir "$demo/job"
+cp internal/convert/testdata/cad/synthetic/units_inch.step "$demo/job/part.step"
+
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$demo/cadbench:/cadbench:ro" -v "$demo/job:/job" \
+  --entrypoint /cadbench octoconv-cad-worker:demo \
+  /job/part.step /job/preview.png '{}'
+printf 'Output directory: %s\n' "$demo/job"
+cat "$demo/job/preview.png.measurements.json"
+```
+
+Open `preview.png` in the printed directory. In `preview.png.measurements.json`,
+the bounding box spans **2 × 3 × 1 inches**. The volume rounds to **6 in³**
+and the surface area to **22 in²**.
+
+To try a different finish, replace `'{}'` with
+`'{"material":"copper","finish":"polished"}'` and rerun the example.
+Each run writes to a fresh directory.
 
 ## 3D previews
 
@@ -29,8 +60,60 @@ From left to right, the same STL in **bare steel**, **polished copper** and
 
 The steel preview uses the default technical lighting. The other two use
 realistic lighting for reflections, soft shadows and surface texture.
-[Try the settings](docs/previews.md#compare-finishes) or
+Explore [preview options](docs/previews.md), [compare finishes](docs/previews.md#compare-finishes) or
 [style individual solids](docs/previews.md#style-an-assembly).
+
+## Standalone deployment
+
+**Run the worker** on a Linux host or VM with Landlock.
+From the root of a fresh [OctoConv Standalone](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md) checkout, run
+
+```sh
+./octoconv install --profiles cad
+```
+
+For an existing installation, add `cad` to `COMPOSE_PROFILES` in
+`deploy/standalone/.env`. Keep the existing profiles and settings, then run
+`docker compose up -d --build` from `deploy/standalone`.
+
+The `cad` profile starts four workers with separate identities for model
+conversion, model previews, drawing conversion and drawing previews.
+
+**Render the sample STEP file through Core.** The result shows the same
+2 × 3 × 1 inch block as the local preview.
+
+From the CAD repository root, use Bash, curl and a
+[client key](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md#client-access).
+
+```bash
+API=http://127.0.0.1:8090
+read -rs -p 'OctoConv API key ' OCTOCONV_API_KEY
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  -F operation=render -F target=png \
+  -F file=@internal/convert/testdata/cad/synthetic/units_inch.step
+```
+
+Enter the `job_id` from the response to [check the job](https://github.com/tileforge/octoconv/blob/main/docs/API.md).
+
+```bash
+read -r -p 'Job ID ' JOB_ID
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs/$JOB_ID" -H @-
+```
+
+Repeat the status request while the job is `queued` or `active`. If it
+fails, check `error_code`. When the status is `done`, open `download_url`
+for the PNG. In `outputs`, follow the `url` of the `measurements` entry
+for the JSON report when available.
+Verify signed downloads with the [installation CA](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md#client-access). Send the API key only to Core.
+
+## Setup
+
+Model and drawing jobs use separate images. For a renderer on another host, enable the `cad-render` role and follow
+[remote enrollment](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/REMOTE.md). The short role `cad` in `REMOTE_WORKERS`
+selects just the 3D renderer. See [worker setup](docs/worker.md) for
+manual configuration, the STEP cache and upgrades.
 
 ## Capabilities and formats
 
@@ -224,56 +307,6 @@ node restores that offset in Y-up metres. By default the transform is
 the identity. Add `-F 'opts={"align":true}'` to estimate a rigid transform.
 Symmetric parts can have multiple plausible orientations. Check the matrix
 before relying on alignment for inspection.
-
-## Setup
-
-For a local preview you need **Go 1.27.3+** and **Docker** with a Linux host
-or VM that supports Landlock. The demo runs the model engine through
-[`cadbench`](benchmarks/cad/README.md) without an OctoConv server.
-
-For a running OctoConv installation, [connect a worker](docs/worker.md).
-Model and drawing jobs use separate images.
-
-## Quick start
-
-Run this in Bash from the repository root to render the
-[sample STEP file](internal/convert/testdata/cad/synthetic/units_inch.step).
-
-```bash
-docker build --target engine -t octoconv-cad-worker:demo .
-demo="$(mktemp -d)"
-arch="$(docker image inspect octoconv-cad-worker:demo --format '{{.Architecture}}')"
-CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$demo/cadbench" ./benchmarks/cad
-mkdir "$demo/job"
-cp internal/convert/testdata/cad/synthetic/units_inch.step "$demo/job/part.step"
-
-docker run --rm --network none --user "$(id -u):$(id -g)" \
-  -v "$demo/cadbench:/cadbench:ro" -v "$demo/job:/job" \
-  --entrypoint /cadbench octoconv-cad-worker:demo \
-  /job/part.step /job/preview.png '{}'
-printf 'Output directory: %s\n' "$demo/job"
-cat "$demo/job/preview.png.measurements.json"
-```
-
-Open `preview.png` in the printed directory. In `preview.png.measurements.json`,
-the bounding box spans **2 × 3 × 1 inches**. The volume rounds to **6 in³**
-and the surface area to **22 in²**.
-
-To try a different finish, replace `'{}'` with
-`'{"material":"copper","finish":"polished"}'` and rerun the example.
-Each run writes to a fresh directory.
-
-## Standalone deployment
-
-For a local installation, add `cad` to `COMPOSE_PROFILES` in
-`deploy/standalone/.env` in the [OctoConv Core checkout](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md).
-Run `docker compose up -d --build` from `deploy/standalone`. The profile starts
-four workers with separate identities for 3D and drawing operations.
-
-For a renderer on another host, enable the `cad-render` role and follow
-[remote enrollment](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/REMOTE.md). The short role `cad` in `REMOTE_WORKERS`
-selects just the 3D renderer. See [worker setup](docs/worker.md) for
-manual configuration, the STEP cache and upgrades.
 
 ## Documentation
 
