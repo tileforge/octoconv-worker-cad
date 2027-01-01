@@ -59,6 +59,9 @@ func main() {
 	}
 	preflightCtx, cancelPreflight := context.WithTimeout(ctx, cadPreflightTimeout)
 	stack := os.Getenv("CAD_STACK")
+	if client.operation == fingerprintOperation && stack != "model" {
+		log.Fatal("cad fingerprint requires the model stack")
+	}
 	switch stack {
 	case "model":
 		conv.WarmMetalShaders = client.supportsMetalFinishes()

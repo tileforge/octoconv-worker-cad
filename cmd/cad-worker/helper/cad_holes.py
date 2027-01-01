@@ -367,11 +367,11 @@ def solid_holes(solid, body, remaining, chamfers=None, topology=None):
             yield hole
 
 
-def detect(solids, chamfers=None, topology=None):
+def detect(solids, chamfers=None, topology=None, *, max_solids=512):
     holes = []
     remaining = [MAX_FACES, MAX_EDGES]
     for body, solid in enumerate(solids, 1):
-        if body > 512:
+        if body > max_solids:
             raise OverflowError()
         for hole in solid_holes(solid, body, remaining, chamfers, topology):
             if len(holes) >= MAX_HOLES:
