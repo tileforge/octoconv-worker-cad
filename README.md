@@ -137,6 +137,17 @@ The OctoConv API returns measurements with the v3 model renderer. Drawing
 jobs return the requested file alone. Use `operation=render` for previews
 and `operation=convert` for exports.
 
+| Optional operation | Input and output | Standalone profile |
+|---|---|---|
+| [Create a drawing sheet](#create-a-drawing-sheet) | STEP, IGES or STL → PDF or SVG and JSON | `cad-drawing` |
+| [Repair an STL mesh](#repair-an-stl-mesh) | STL → binary STL and JSON | `cad-repair` |
+| [Compare drawings](#compare-drawings) | Two PDFs or two DXFs → PNG previews and JSON | `caddraw-diff` |
+| [Compare STEP revisions](#compare-step-revisions) | Two STEP files → GLB, PNG and JSON | `cad-diff` |
+
+Add the matching profile alongside `cad` and rebuild the stack. The requests
+below reuse `API` and `OCTOCONV_API_KEY` from [Standalone deployment](#standalone-deployment).
+Check each returned `job_id` in the same way.
+
 ## STEP bill of materials
 
 Open a STEP file with `operation=convert` and `target=glb`. The optional
@@ -213,10 +224,11 @@ Enable `cad-drawing` to generate a vector PDF or SVG from one STEP, IGES
 or STL. The optional worker uses the model image and the same bounded mesh
 readers as previews. Each job also returns a JSON report.
 
-```sh
-curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=drawing -F target=pdf \
-  -F file=@bracket.step -F 'opts={"sheet":"a3","projection":"first_angle","hidden_lines":true}' \
-  "$OCTOCONV_URL/v1/jobs"
+```bash
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  -F operation=drawing -F target=pdf \
+  -F file=@bracket.step -F 'opts={"sheet":"a3","projection":"first_angle","hidden_lines":true}'
 ```
 
 The sheet shows front, right, top and isometric views at a shared scale.
@@ -236,9 +248,11 @@ A separate budget bounds visibility tests and the final vector paths.
 
 Enable the optional `cad-repair` profile and send one ASCII or binary STL.
 
-```sh
-curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=repair -F target=stl \
-  -F file=@part.stl "$OCTOCONV_URL/v1/jobs"
+```bash
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  -F operation=repair -F target=stl \
+  -F file=@part.stl
 ```
 
 The worker writes a separate binary STL and JSON report. It removes
@@ -262,10 +276,11 @@ are omitted. The original upload remains subject to Core retention rules.
 Enable the optional `caddraw-diff` profile from `Dockerfile.drawing`.
 Send two PDFs or two DXFs, original first, up to 50 MiB combined.
 
-```sh
-curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=compare -F target=png \
-  -F file=@before.pdf -F file=@after.pdf -F 'opts={"page":1,"revision_page":2}' \
-  "$OCTOCONV_URL/v1/jobs"
+```bash
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  -F operation=compare -F target=png \
+  -F file=@before.pdf -F file=@after.pdf -F 'opts={"page":1,"revision_page":2}'
 ```
 
 PDF uses a shared DPI and the upper-left corner of each page.
@@ -294,9 +309,11 @@ and the excess volume from overlaps. Loose curves and points are flagged and
 excluded. Open surfaces cannot be compared. Automatic alignment moves the
 whole revision together.
 
-```sh
-curl -H "Authorization: ApiKey $OCTOCONV_API_KEY" -F operation=compare -F target=glb \
-  -F file=@original.step -F file=@revision.stp "$OCTOCONV_URL/v1/jobs"
+```bash
+printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
+  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  -F operation=compare -F target=glb \
+  -F file=@original.step -F file=@revision.stp
 ```
 
 The GLB, PNG and JSON report come from one comparison. The report contains
