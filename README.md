@@ -72,9 +72,13 @@ From the root of a fresh [OctoConv Standalone](https://github.com/tileforge/octo
 ./octoconv install --profiles cad
 ```
 
-For an existing installation, add `cad` to `COMPOSE_PROFILES` in
-`deploy/standalone/.env`. Keep the existing profiles and settings, then run
-`docker compose up -d --build` from `deploy/standalone`.
+**Existing installation.** Changing profiles can restart Core. During a
+maintenance window, stop new submissions, [pause active roles](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md#pause-for-maintenance)
+and wait for running jobs to finish. Add `cad` to `COMPOSE_PROFILES`
+in `deploy/standalone/.env`, keeping the profiles already enabled.
+From `deploy/standalone`, run `(unset COMPOSE_PROFILES && docker compose up -d --build)`
+so the shell does not override the saved list. Check worker sessions
+and resume only the roles you paused.
 
 The `cad` profile starts four workers with separate identities for model
 conversion, model previews, drawing conversion and drawing previews.
@@ -86,10 +90,14 @@ From the CAD repository root, use Bash, curl and a
 [client key](https://github.com/tileforge/octoconv/blob/main/deploy/standalone/README.md#client-access).
 
 ```bash
-API=http://127.0.0.1:8090
+# Use curl 7.76 or later for --fail-with-body.
+# Use a trusted host. Before entering a key, check that Core owns the
+# loopback port with docker compose ps core in deploy/standalone.
+# Set API_PORT to the published port if it differs from 8090.
+API="http://127.0.0.1:${API_PORT:-8090}"
 read -rs -p 'OctoConv API key ' OCTOCONV_API_KEY
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs" -H @- \
   -F operation=render -F target=png \
   -F file=@internal/convert/testdata/cad/synthetic/units_inch.step
 ```
@@ -99,7 +107,7 @@ Enter the `job_id` from the response to [check the job](https://github.com/tilef
 ```bash
 read -r -p 'Job ID ' JOB_ID
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs/$JOB_ID" -H @-
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs/$JOB_ID" -H @-
 ```
 
 Repeat the status request while the job is `queued` or `active`. If it
@@ -226,7 +234,7 @@ readers as previews. Each job also returns a JSON report.
 
 ```bash
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs" -H @- \
   -F operation=drawing -F target=pdf \
   -F file=@bracket.step -F 'opts={"sheet":"a3","projection":"first_angle","hidden_lines":true}'
 ```
@@ -250,7 +258,7 @@ Enable the optional `cad-repair` profile and send one ASCII or binary STL.
 
 ```bash
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs" -H @- \
   -F operation=repair -F target=stl \
   -F file=@part.stl
 ```
@@ -278,7 +286,7 @@ Send two PDFs or two DXFs, original first, up to 50 MiB combined.
 
 ```bash
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs" -H @- \
   -F operation=compare -F target=png \
   -F file=@before.pdf -F file=@after.pdf -F 'opts={"page":1,"revision_page":2}'
 ```
@@ -311,7 +319,7 @@ whole revision together.
 
 ```bash
 printf 'Authorization: ApiKey %s\n' "$OCTOCONV_API_KEY" |
-  curl -q --noproxy 127.0.0.1 -fsS "$API/v1/jobs" -H @- \
+  curl -q --noproxy 127.0.0.1 -sS --fail-with-body "$API/v1/jobs" -H @- \
   -F operation=compare -F target=glb \
   -F file=@original.step -F file=@revision.stp
 ```
