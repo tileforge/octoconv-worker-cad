@@ -85,3 +85,15 @@ func TestFingerprintPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestFingerprintFailureCodes(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"cad_unreadable", "cad_too_complex", "input_too_large", "cad_empty_result"} {
+		if got := protocolFailureCode(fingerprintOperation, code); got != code {
+			t.Errorf("code %s became %s", code, got)
+		}
+	}
+	if got := protocolFailureCode(fingerprintOperation, "private_detail"); got != "engine_error" {
+		t.Errorf("unexpected diagnostic %s", got)
+	}
+}

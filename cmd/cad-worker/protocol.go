@@ -1300,7 +1300,7 @@ func protocolFailureCode(operation, code string) string {
 	case "timeout", "engine_error", "invalid_options":
 		return code
 	case "cad_unreadable", "cad_too_complex", "cad_empty_result", "input_too_large":
-		if operation == compareOperation || operation == repairOperation || operation == drawingOperation {
+		if operation == compareOperation || operation == repairOperation || operation == drawingOperation || operation == fingerprintOperation {
 			return code
 		}
 	}
