@@ -33,6 +33,7 @@ COPY cmd/cad-worker/helper/cad_bom.py /opt/venv/lib/python3.11/site-packages/cad
 COPY cmd/cad-worker/helper/cad_holes.py /opt/venv/lib/python3.11/site-packages/cad_holes.py
 COPY cmd/cad-worker/helper/cad-mesh /usr/local/bin/cad-mesh
 COPY cmd/cad-worker/helper/cad-guard /usr/local/bin/cad-guard
+COPY --chmod=0755 cmd/cad-worker/helper/cad_fingerprint.py /usr/local/bin/cad-fingerprint
 COPY --chmod=0755 cmd/cad-worker/helper/cad-diff /usr/local/bin/cad-diff
 COPY cmd/cad-worker/helper/cad-render /usr/local/bin/cad-render
 RUN chmod 0755 /usr/local/bin/cad-mesh /usr/local/bin/cad-guard /usr/local/bin/cad-render

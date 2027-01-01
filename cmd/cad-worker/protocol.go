@@ -134,6 +134,13 @@ func manifestOperation(manifest []byte) (string, error) {
 	if legacy.Engine != convert.EngineCAD {
 		return "", errors.New("cad protocol manifest")
 	}
+	if capability.ID == fingerprintCapability || legacy.Operation == fingerprintOperation {
+		sum := sha256.Sum256(manifest)
+		if hex.EncodeToString(sum[:]) != schema.FingerprintDigest() {
+			return "", errors.New("cad protocol: fingerprint manifest does not match the worker build")
+		}
+		return fingerprintOperation, nil
+	}
 	if capability.ID == drawingCapability && capability.Version == 1 && legacy.Operation == drawingOperation {
 		return legacy.Operation, nil
 	}
@@ -785,6 +792,8 @@ func (c *protocolClient) runAssignment(ctx context.Context, asgn assignmentJSON,
 				}
 			}
 		}
+	} else if c.operation == fingerprintOperation {
+		bodies, err = c.fingerprint(engineCtx, src, asgn.Limits.MaxOutputBytes)
 	} else if c.operation == repairOperation {
 		bodies, err = c.repair(engineCtx, src, opts["fill_holes"] == true, asgn.Limits.MaxOutputBytes)
 	} else if c.operation == compareOperation && asgn.CapabilityID == drawingCompareCapability {
@@ -907,6 +916,13 @@ func assignmentOutputs(links []fileLinkJSON) (fileLinkJSON, *fileLinkJSON, bool)
 func (a assignmentJSON) renderOptions(operation, from, to string) (map[string]any, error) {
 	if operation == drawingOperation {
 		return drawingOptions(from, a.Parameters)
+	}
+	if operation == fingerprintOperation {
+		var opts map[string]any
+		if len(a.Parameters) != 0 && (json.Unmarshal(a.Parameters, &opts) != nil || opts == nil || len(opts) != 0) {
+			return nil, errors.New("fingerprint accepts no options")
+		}
+		return nil, nil
 	}
 	if operation == repairOperation {
 		return repairOptions(a.Parameters)

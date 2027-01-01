@@ -23,3 +23,12 @@ func SupportedModelRenderDigest(digest string) bool {
 	const previous = "3125c41983fa05b9c5e8bd7f17ea4c63768e925b0aa5b055d34a70941cbb32bf"
 	return digest == ModelRenderDigest() || digest == previous
 }
+
+//go:embed manifest-cad-fingerprint.json
+var fingerprint []byte
+
+// FingerprintDigest pins the single allowed STEP-to-JSON profile to this build.
+func FingerprintDigest() string {
+	sum := sha256.Sum256(fingerprint)
+	return hex.EncodeToString(sum[:])
+}

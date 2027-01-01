@@ -19,6 +19,11 @@ const (
 )
 
 func (a assignmentJSON) validatedOutputs(operation string) ([]fileLinkJSON, bool) {
+	if operation == fingerprintOperation || a.CapabilityID == fingerprintCapability {
+		return a.Outputs, operation == fingerprintOperation && a.CapabilityID == fingerprintCapability && a.CapabilityVersion == 1 &&
+			oneLink(a.Inputs, "source") && a.Inputs[0].Format == "step" &&
+			oneLink(a.Outputs, "primary") && a.Outputs[0].Format == "json"
+	}
 	if operation == drawingOperation {
 		return a.drawingOutputs()
 	}
